@@ -122,12 +122,13 @@ the old release keeps serving. It does not run on rollback or restart.
 
 ## Sharing a dev server
 
-    homebase share [--private]
+    homebase share [--new-token]
 
 Publishes the dev server on this Mac at https://<name>.dev.<domain> through your server: the
 Mac keeps an SSH tunnel open to it, and the server's proxy sends the name into the tunnel.
-DNS is not touched (the wildcard record covers it). Public by default; --private requires
-a secret token (a link that sets a cookie, or an X-Homebase-Token header). The app sees
+DNS is not touched (the wildcard record covers it). It always needs a secret token (a link
+that sets a cookie, or an X-Homebase-Token header): there are no public shares, since the dev
+server runs on the Mac as the user. --new-token replaces the token. The app sees
 Host <name>.localhost (so dev servers' host checks pass), the public host in
 X-Forwarded-Host, X-Forwarded-Proto https, and the visitor's IP in X-Forwarded-For.
 While the Mac sleeps, the URL shows an "offline" page (with Caddy; servers that use
@@ -170,7 +171,7 @@ On this Mac:
     homebase restart        restart, re-reading homebase.toml (--all for every server)
     homebase stop           stop it; it stays stopped after a reboot (--all)
     homebase forget         stop it and remove it from homebase; files are not touched
-    homebase share          publish at https://<name>.dev.<domain> (--private for a token)
+    homebase share          publish at https://<name>.dev.<domain>, behind a secret link
     homebase unshare        stop publishing
     homebase env [set K=V | unset K]   [env] in homebase.toml, then restart
     homebase init           set up this Mac (proxy; --lan)
@@ -226,7 +227,7 @@ With --json stdout is exactly one object; progress goes to stderr:
 
 Dev server objects (homebase, status, share) have: name, state (running|stopped|crashed|
 exited), last_exit, pid, uptime, port, listening, url, local_url, lan_url, public_url,
-shared (public|private), share_link, dir, command, env, log. `status` adds `prod` (the
+shared (private, or locked: no token yet), share_link, dir, command, env, log. `status` adds `prod` (the
 deployed app, as `status --prod` returns it) or `prod_error` when the project has a [deploy]
 table. `homebase ls` returns {"servers": [...], "machine": {...}, "deployed": {...}}.
 

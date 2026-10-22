@@ -31,10 +31,10 @@ import (
 // name into the tunnel, to the proxy's share port on this Mac. DNS is one
 // wildcard record, so sharing never changes DNS.
 
-// shareLink is the URL to open a server, including the token if private.
+// shareLink is the URL to open a server, including its token.
 func shareLink(cfg *config.Config, name string) string {
 	u := cfg.PublicURL(name)
-	if sh := cfg.Servers[name].Share; sh != nil && !sh.Public {
+	if sh := cfg.Servers[name].Share; sh != nil && sh.Token != "" {
 		u += "/?" + proxy.TokenParam + "=" + sh.Token
 	}
 	return u
@@ -175,7 +175,7 @@ func reachable(url string, timeout time.Duration) bool {
 }
 
 func shareCmd() *cobra.Command {
-	var private, public, newToken bool
+	var newToken bool
 	c := &cobra.Command{
 		Use:   "share",
 		Short: "Publish the dev server at https://<name>.dev.<your-domain>, through your server",
@@ -183,17 +183,12 @@ func shareCmd() *cobra.Command {
 (` + "`homebase server add`" + `): the Mac keeps an SSH tunnel open to it, and the server's proxy
 sends the name into the tunnel. Nothing changes in DNS.
 
-A shared server is public. With --private it only opens through a link with a secret
-token (it sets a cookie on first visit) or with the X-Homebase-Token header. Running
-share again without flags keeps the current mode.`,
+A share only opens through a link with a secret token (it sets a cookie on first visit)
+or with the X-Homebase-Token header. There are no public shares: the dev server runs on
+this Mac as you, so a hole in it or its runtime must not be open to everyone. Running
+share again keeps the token; --new-token replaces it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if private && public {
-				return errf(CodeUsage, "", "--private and --public contradict each other")
-			}
-			if public && newToken {
-				return errf(CodeUsage, "", "--new-token only applies to private shares")
-			}
 			if err := macOnly(); err != nil {
 				return err
 			}
@@ -231,17 +226,9 @@ share again without flags keeps the current mode.`,
 
 			sh := srv.Share
 			if sh == nil {
-				sh = &config.Share{Public: true}
+				sh = &config.Share{}
 			}
-			switch {
-			case public:
-				sh.Public = true
-			case private || newToken:
-				sh.Public = false
-			}
-			if sh.Public {
-				sh.Token = ""
-			} else if sh.Token == "" || newToken {
+			if sh.Token == "" || newToken {
 				if sh.Token, err = randomToken(); err != nil {
 					return err
 				}
@@ -266,16 +253,10 @@ share again without flags keeps the current mode.`,
 				Warnings []string `json:"warnings,omitempty"`
 			}{in, res.Warnings}
 			emit(out, func(u *UI) {
-				if sh.Public {
-					u.OK("%s is public", name)
-					u.KV("URL", in.PublicURL)
-					u.Para("Anyone with the URL can open it. `homebase share --private` requires a token instead.")
-				} else {
-					u.OK("%s is shared privately", name)
-					u.KV("Link", in.ShareLink)
-					u.Para("Open the link once per browser; it sets a cookie and then the plain URL works. " +
-						"Apps and scripts can send the token in an X-Homebase-Token header. Treat the link like a password.")
-				}
+				u.OK("%s is shared", name)
+				u.KV("Link", in.ShareLink)
+				u.Para("Open the link once per browser; it sets a cookie and then the plain URL works. " +
+					"Apps and scripts can send the token in an X-Homebase-Token header. Treat the link like a password.")
 				for _, w := range res.Warnings {
 					u.Bullet(u.p.amber("!"), w)
 				}
@@ -291,8 +272,8 @@ share again without flags keeps the current mode.`,
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&private, "private", false, "require a secret token")
-	c.Flags().BoolVar(&public, "public", false, "make a private share public again")
+	c.Flags().Bool("private", false, "")
+	c.Flags().MarkHidden("private") // every share is private now; kept so old scripts work
 	c.Flags().BoolVar(&newToken, "new-token", false, "replace the token; old links stop working")
 	return c
 }

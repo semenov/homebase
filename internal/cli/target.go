@@ -154,7 +154,7 @@ type serverInfo struct {
 	LocalURL  string            `json:"local_url"`
 	LANURL    string            `json:"lan_url,omitempty"`
 	PublicURL string            `json:"public_url,omitempty"`
-	Shared    string            `json:"shared,omitempty"` // public | private
+	Shared    string            `json:"shared,omitempty"` // private | locked (no token yet)
 	ShareLink string            `json:"share_link,omitempty"`
 	Dir       string            `json:"dir"`
 	Command   string            `json:"command"`
@@ -274,9 +274,11 @@ func machine(cfg *config.Config) machineInfo {
 	return m
 }
 
+// shareKind is "locked" for a share without a token, which older versions
+// made public: it opens for nobody until `homebase share` gives it one.
 func shareKind(sh *config.Share) string {
-	if sh.Public {
-		return "public"
+	if sh.Token == "" {
+		return "locked"
 	}
 	return "private"
 }

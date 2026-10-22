@@ -60,8 +60,10 @@ func showStatus(cfg *config.Config, name, headline string, prod *prodResult) {
 		if in.LANURL != "" {
 			u.KV("Network", in.LANURL)
 		}
-		if in.PublicURL != "" {
-			u.KV("Shared", in.PublicURL+u.p.dim(" ("+in.Shared+")"))
+		if in.Shared == "locked" {
+			u.KV("Shared", in.PublicURL+u.p.amber(" (locked: run homebase share to get a token)"))
+		} else if in.PublicURL != "" {
+			u.KV("Shared", in.PublicURL+u.p.dim(" (private)"))
 		}
 		u.KV("Port", strconv.Itoa(in.Port))
 		if in.PID > 0 {
@@ -279,10 +281,10 @@ func table(u *UI, servers []serverInfo) {
 		}
 		extra := ""
 		switch s.Shared {
-		case "public":
-			extra = "  " + u.p.dim("shared")
 		case "private":
-			extra = "  " + u.p.dim("shared privately")
+			extra = "  " + u.p.dim("shared")
+		case "locked":
+			extra = "  " + u.p.amber("share needs a token: homebase share -a "+s.Name)
 		}
 		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s%s", mark, s.Name, strings.Repeat(" ", nameW-len(s.Name)),
 			url, strings.Repeat(" ", max(0, urlW-utf8.RuneCountInString(plainURL))), u.p.dim(short(s.Dir)), extra))

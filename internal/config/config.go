@@ -57,11 +57,10 @@ type LegacyTunnel struct {
 	Domain string `yaml:"domain"`
 }
 
-// Share marks a server as published through the server. Shares are public
-// by default; private ones (Public false) only open with Token.
+// Share marks a server as published through the server. It only opens with
+// Token; a share without one (a public share of older versions) opens for nobody.
 type Share struct {
-	Public bool   `yaml:"public,omitempty"`
-	Token  string `yaml:"token,omitempty"`
+	Token string `yaml:"token,omitempty"`
 }
 
 type Server struct {

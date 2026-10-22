@@ -33,30 +33,30 @@ func (p *Proxy) serveShared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !srv.Share.Public {
-		if q := r.URL.Query(); q.Has(TokenParam) {
-			if !validToken(srv.Share.Token, q.Get(TokenParam)) {
-				deny(w)
-				return
-			}
-			http.SetCookie(w, &http.Cookie{
-				Name: TokenCookie, Value: srv.Share.Token, Path: "/",
-				MaxAge: 365 * 24 * 3600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-			})
-			q.Del(TokenParam)
-			u := *r.URL
-			u.RawQuery = q.Encode()
-			http.Redirect(w, r, u.RequestURI(), http.StatusFound)
-			return
-		}
-		got := r.Header.Get(tokenHeader)
-		if c, err := r.Cookie(TokenCookie); err == nil && got == "" {
-			got = c.Value
-		}
-		if !validToken(srv.Share.Token, got) {
+	// Every share needs the token: the app runs on this Mac as the user, so a
+	// hole in it or in its runtime must not be open to the whole internet.
+	if q := r.URL.Query(); q.Has(TokenParam) {
+		if !validToken(srv.Share.Token, q.Get(TokenParam)) {
 			deny(w)
 			return
 		}
+		http.SetCookie(w, &http.Cookie{
+			Name: TokenCookie, Value: srv.Share.Token, Path: "/",
+			MaxAge: 365 * 24 * 3600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		})
+		q.Del(TokenParam)
+		u := *r.URL
+		u.RawQuery = q.Encode()
+		http.Redirect(w, r, u.RequestURI(), http.StatusFound)
+		return
+	}
+	got := r.Header.Get(tokenHeader)
+	if c, err := r.Cookie(TokenCookie); err == nil && got == "" {
+		got = c.Value
+	}
+	if !validToken(srv.Share.Token, got) {
+		deny(w)
+		return
 	}
 
 	reverseProxy(name, srv, func(pr *httputil.ProxyRequest) {

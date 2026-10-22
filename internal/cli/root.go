@@ -155,7 +155,7 @@ func helpText() string {
 		cmdDoc{"restart", "restart it, re-reading homebase.toml"},
 		cmdDoc{"stop", "stop it (stays stopped after a reboot)"},
 		cmdDoc{"forget", "stop it and remove it from homebase; files stay"},
-		cmdDoc{"share", "publish at https://<name>.dev.<domain>  (--private)"},
+		cmdDoc{"share", "publish at https://<name>.dev.<domain>, behind a secret link"},
 		cmdDoc{"unshare", "stop publishing it"},
 		cmdDoc{"env", "its [env] in homebase.toml  (set K=V, unset K)"},
 		cmdDoc{"init", "set up this Mac  (--lan)"},

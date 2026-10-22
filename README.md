@@ -24,9 +24,9 @@ $ cd my-app && homebase
     Logs      ~/Library/Logs/homebase/my-app.log
 
 $ homebase share
-  ● my-app is public
+  ● my-app is shared
 
-    URL       https://my-app.dev.example.com
+    Link      https://my-app.dev.example.com/?homebase_token=…
 
 $ homebase deploy
   → Deploying my-app to root@203.0.113.10 (node-static, port 80)
@@ -160,8 +160,8 @@ Every deploy shows what goes into the image and warns about secrets like `.env`.
 ## Sharing a dev server
 
 ```sh
-homebase share             # → https://my-app.dev.example.com
-homebase share --private   # needs a secret token: a link that sets a cookie, or a header
+homebase share               # → https://my-app.dev.example.com/?homebase_token=…
+homebase share --new-token   # replace the token; old links stop working
 homebase unshare
 ```
 
@@ -174,8 +174,10 @@ limit or upload cap, and while the Mac sleeps the URL shows an "offline" page.
   `X-Forwarded-For`.
 - **Names are unique.** The server hands out the names, so a shared dev server can never take
   the name of a deployed app, and two Macs can't share the same name.
-- **Private shares:** open the printed link once per browser; apps and scripts send the token in
-  an `X-Homebase-Token` header. Your app never sees the token.
+- **Always behind a token:** open the printed link once per browser; apps and scripts send the
+  token in an `X-Homebase-Token` header. Your app never sees the token. There are no public
+  shares: a dev server runs on your Mac as you, so a hole in it or in its runtime (Node,
+  Python, Go) must not be open to the whole internet. To publish for everyone, `homebase deploy`.
 
 ## homebase.toml
 
@@ -271,7 +273,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase open [--prod]` | Open it in the browser |
 | `homebase restart [--prod]` / `stop` | Restart, re-reading homebase.toml / stop. `--all` for every dev server |
 | `homebase forget` | Stop the dev server and remove it from homebase. Files are not touched |
-| `homebase share [--private]` / `unshare` | Publish the dev server at `https://<name>.dev.<domain>` / stop |
+| `homebase share [--new-token]` / `unshare` | Publish the dev server at `https://<name>.dev.<domain>` / stop |
 | `homebase env [set K=V \| unset K] [--prod]` | `[env]` in homebase.toml, or the app's variables on the server |
 | `homebase init [--lan]` | Set up this Mac. Safe to run again |
 | `homebase uninstall` | Stop everything homebase runs on this Mac (do this before `brew uninstall`). Settings are kept |
