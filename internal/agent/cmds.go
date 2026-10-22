@@ -21,8 +21,9 @@ func cmdBuild(args []string) (any, error) {
 	if !strings.HasPrefix(*tag, "ship/") {
 		return nil, proto.Errf(proto.CodeUsage, "", "build needs --tag ship/<app>:<id>")
 	}
-	// build context arrives as a tar stream on stdin
-	cmd := exec.Command("docker", "build", "-t", *tag, "-f", *dockerfile, "-")
+	// build context arrives as a tar stream on stdin; --pull so a cached base
+	// image (node:22-alpine etc.) picks up security releases
+	cmd := exec.Command("docker", "build", "--pull", "-t", *tag, "-f", *dockerfile, "-")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr

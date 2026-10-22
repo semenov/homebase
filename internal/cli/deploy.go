@@ -233,7 +233,7 @@ func buildLocal(r *Remote, dir string, plan *detect.Plan, tag string) error {
 		defer cleanup()
 	}
 	step("Building the image for linux/%s", r.Arch)
-	cmd := exec.Command("docker", "buildx", "build", "--platform", "linux/"+r.Arch,
+	cmd := exec.Command("docker", "buildx", "build", "--pull", "--platform", "linux/"+r.Arch,
 		"-f", df, "-t", tag, "--load", "--progress", "plain", dir)
 	var logs strings.Builder
 	cmd.Stdout = &logs
