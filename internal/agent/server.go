@@ -18,8 +18,6 @@ type serverConfig struct {
 	Proxy      string `json:"proxy"` // caddy | nginx ("" in old configs means nginx)
 	PublicIP   string `json:"public_ip"`
 	BaseDomain string `json:"base_domain,omitempty"`
-	// DevDomain overrides where shares go (default: dev.<BaseDomain>)
-	DevDomain string `json:"dev_domain,omitempty"`
 	// WildcardDNS is the DNS provider used for the *.BaseDomain certificate ("" = per-app certificates)
 	WildcardDNS string `json:"wildcard_dns,omitempty"`
 	// nginx only
@@ -50,7 +48,6 @@ func cmdSetup(args []string) (any, error) {
 	base := fs.String("base-domain", "", "wildcard domain for apps, e.g. apps.example.com")
 	install := fs.Bool("install", false, "install missing docker and caddy")
 	wildcard := fs.String("wildcard", "", "DNS provider for a *.base-domain certificate (token on stdin)")
-	dev := fs.String("dev-domain", "", "domain for shares from Macs, e.g. dev.example.com")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -71,10 +68,6 @@ func cmdSetup(args []string) (any, error) {
 	if old != nil && old.BaseDomain == cfg.BaseDomain {
 		cfg.WildcardDNS = old.WildcardDNS
 	}
-	cfg.DevDomain = strings.TrimPrefix(strings.ToLower(*dev), "*.")
-	if cfg.DevDomain == "" && old != nil {
-		cfg.DevDomain = old.DevDomain
-	}
 	if err := prepareProxy(cfg); err != nil {
 		return nil, err
 	}
@@ -93,9 +86,6 @@ func cmdSetup(args []string) (any, error) {
 		if err := syncSites(); err != nil {
 			return nil, err
 		}
-	}
-	if old != nil && old.proxy() == cfg.proxy() && devDomainOrEmpty(old) != devDomainOrEmpty(cfg) {
-		rehostShares(cfg)
 	}
 	if old != nil && old.proxy() != cfg.proxy() {
 		progress("Proxy changed from %s to %s", old.proxy(), cfg.proxy())
@@ -122,7 +112,6 @@ func serverInfo(cfg *serverConfig) *proto.ServerInfo {
 		Arch:         runtime.GOARCH,
 		PublicIP:     cfg.PublicIP,
 		BaseDomain:   cfg.BaseDomain,
-		DevDomain:    devDomainOrEmpty(cfg),
 		WildcardDNS:  cfg.WildcardDNS,
 		Proxy:        cfg.proxy(),
 		ProxyVersion: strings.TrimSpace(string(version)),

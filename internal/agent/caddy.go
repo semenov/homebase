@@ -65,8 +65,8 @@ func caddyAtLeast(major, minor int) bool {
 	return caddyMajor > major || caddyMajor == major && caddyMinor >= minor
 }
 
-// refreshSites rewrites the files of the other apps and the shares when the
-// way homebase renders them changed (e.g. after an update), so that every
+// refreshSites rewrites the files of the other apps when the way homebase
+// renders them changed (e.g. after an update), so that every
 // site gets the current settings with the next reload. It returns the
 // previous contents, to restore them if Caddy rejects the config.
 func refreshSites(skip string) map[string][]byte {
@@ -75,13 +75,6 @@ func refreshSites(skip string) map[string][]byte {
 	for _, a := range apps {
 		if a.Current != nil && a.Domain != "" {
 			want[caddyConfPath(a.Name)] = renderCaddySite(a.Name, a.Domain, a.Current.HostPort)
-		}
-	}
-	shares, _ := listShares()
-	tunnels, _ := readTunnels()
-	for _, sh := range shares {
-		if t := tunnels[sh.Mac]; t != nil {
-			want[caddyConfPath(shareKey(sh.Name))] = renderShareSite(sh, t.Port)
 		}
 	}
 	prev := map[string][]byte{}

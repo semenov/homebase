@@ -17,7 +17,6 @@ const (
 	CodeDepsMissing    = "dependencies_missing"
 	CodeConfirm        = "confirmation_required"
 	CodeServerNotReady = "server_not_ready"
-	CodeShareTaken     = "share_taken"
 
 	// the dev server on this Mac
 	CodePortInUse      = "port_in_use"
@@ -60,7 +59,7 @@ func ExitCode(code string) int {
 	switch code {
 	case CodeUsage, CodeConfirm:
 		return 2
-	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady, CodeShareTaken:
+	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady:
 		return 3
 	case CodeBuild, CodeUpload:
 		return 4
@@ -152,7 +151,6 @@ type ServerInfo struct {
 	Arch         string   `json:"arch"`
 	PublicIP     string   `json:"public_ip"`
 	BaseDomain   string   `json:"base_domain,omitempty"`
-	DevDomain    string   `json:"dev_domain,omitempty"`   // shares get <name>.<dev_domain>
 	WildcardDNS  string   `json:"wildcard_dns,omitempty"` // set when *.base_domain has one shared certificate
 	Proxy        string   `json:"proxy"`                  // caddy | nginx
 	ProxyVersion string   `json:"proxy_version"`
@@ -166,24 +164,4 @@ type ServerInfo struct {
 	MemAvailable int64    `json:"mem_available_bytes"`
 	DiskTotal    int64    `json:"disk_total_bytes"`
 	DiskFree     int64    `json:"disk_free_bytes"`
-}
-
-// Share is a dev server published from someone's Mac at https://<name>.<dev domain>.
-// Traffic goes from the server's proxy through the Mac's reverse SSH tunnel.
-type Share struct {
-	Name       string    `json:"name"`
-	Host       string    `json:"host"`
-	URL        string    `json:"url"`
-	Mac        string    `json:"mac"`      // id of the Mac that shares it
-	MacName    string    `json:"mac_name"` // its name, for people
-	TLS        bool      `json:"tls"`
-	CertByShip bool      `json:"cert_by_ship,omitempty"` // nginx mode: certbot certificate to delete with the share
-	CreatedAt  time.Time `json:"created_at"`
-	Warnings   []string  `json:"warnings,omitempty"`
-}
-
-// Tunnel is where a Mac's reverse SSH tunnel ends on the server.
-type Tunnel struct {
-	Port      int    `json:"port"` // on 127.0.0.1
-	DevDomain string `json:"dev_domain"`
 }

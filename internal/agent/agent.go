@@ -34,6 +34,9 @@ func Main(args []string) int {
 		return reply(nil, proto.Errf(proto.CodeUsage, "", "usage: shipd <command> [flags]"))
 	}
 	cmd, rest := args[0], args[1:]
+	if cmd != "version" {
+		dropShares()
+	}
 	var data any
 	var err error
 	switch cmd {
@@ -73,10 +76,9 @@ func Main(args []string) int {
 		data, err = cmdDB(rest)
 	case "destroy":
 		data, err = cmdDestroy(rest)
-	case "tunnel":
-		data, err = cmdTunnel(rest)
-	case "share":
-		data, err = cmdShare(rest)
+	case "tunnel", "share":
+		err = proto.Errf(proto.CodeUsage, "update homebase on that Mac (brew upgrade homebase)",
+			"sharing dev servers from Macs was removed: they run as their user and must not be reachable from the internet")
 	default:
 		err = proto.Errf(proto.CodeUsage, "", "unknown command %q", cmd)
 	}

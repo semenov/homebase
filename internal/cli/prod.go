@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -466,7 +465,7 @@ func serverCmd() *cobra.Command {
 	}
 	status := &cobra.Command{
 		Use:   "status",
-		Short: "The server's domains, apps, shares, memory and disk",
+		Short: "The server's domains, apps, memory and disk",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, args []string) error { return serverStatus() },
 	}
@@ -475,21 +474,18 @@ func serverCmd() *cobra.Command {
 }
 
 func serverAddCmd() *cobra.Command {
-	var domain, devDomain, wildcard, tokenFile string
+	var domain, wildcard, tokenFile string
 	var install, noDefault bool
 	c := &cobra.Command{
 		Use:   "add user@host",
-		Short: "Set up a server for deploys and shares, and make it the default",
+		Short: "Set up a server for deploys, and make it the default",
 		Long: `Connects over SSH, installs homebase's helper (shipd), checks Docker and the reverse
 proxy and remembers the server. Safe to run again.
 
   --install               install missing Docker and Caddy (Debian/Ubuntu)
-  --domain example.com    apps get https://<name>.example.com, shared dev servers
-                          https://<name>.dev.example.com. Set up the DNS once, at any
-                          provider: a record *.example.com → the server's IP (it covers
-                          the dev names too), or also *.dev.example.com.
+  --domain example.com    apps get https://<name>.example.com. Set up the DNS once, at
+                          any provider: a record *.example.com → the server's IP.
                           Without a domain: <name>.<ip>.sslip.io, which needs no DNS.
-  --dev-domain D          put shares somewhere else than dev.<domain>
   --wildcard cloudflare   optional: one *.example.com certificate through a DNS challenge,
                           so new apps get HTTPS instantly (--dns-token-file FILE)
 
@@ -509,9 +505,6 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 			}
 			if domain != "" {
 				a = append(a, "--base-domain", domain)
-			}
-			if devDomain != "" {
-				a = append(a, "--dev-domain", devDomain)
 			}
 			if install {
 				a = append(a, "--install")
@@ -538,17 +531,8 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 			if err != nil {
 				return err
 			}
-			var shareErr error
 			if !noDefault {
-				if cfg.Remote == nil {
-					cfg.Remote = &config.Remote{}
-				}
-				moved := cfg.Remote.Host != server || cfg.Remote.DevDomain != si.DevDomain
-				cfg.Remote.Host, cfg.Remote.Domain, cfg.Remote.DevDomain = server, si.BaseDomain, si.DevDomain
-				// shares follow the server; the tunnel reconnects to it
-				if shared := sharedNames(cfg); len(shared) > 0 && moved && runtime.GOOS == "darwin" {
-					shareErr = republish(cfg, shared)
-				}
+				cfg.Remote = &config.Remote{Host: server, Domain: si.BaseDomain}
 				if err := saveConfig(cfg); err != nil {
 					return err
 				}
@@ -562,9 +546,6 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 					apps += u.p.dim(" (one wildcard certificate)")
 				}
 				u.KV("Apps", apps)
-				if si.DevDomain != "" {
-					u.KV("Shares", "https://<name>."+si.DevDomain)
-				}
 				if si.Proxy == "nginx" {
 					u.KV("nginx", "https on "+strings.Join(si.SSLListen, ", ")+u.p.dim(", configs in "+si.NginxDir))
 				}
@@ -577,18 +558,14 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 				if noDefault {
 					u.Para("Not made the default: pass --server %s to use it.", server)
 				}
-				if shareErr != nil {
-					u.Warn("Shared servers are not reachable: %v", shareErr)
-				}
 				u.Hint("Deploy a project with", "cd my-app && homebase deploy")
 			})
 			return nil
 		},
 	}
-	c.Flags().StringVar(&domain, "domain", "", "domain for apps: <name>.DOMAIN, shares <name>.dev.DOMAIN")
+	c.Flags().StringVar(&domain, "domain", "", "domain for apps: <name>.DOMAIN")
 	c.Flags().StringVar(&domain, "base-domain", "", "same as --domain")
 	c.Flags().MarkHidden("base-domain")
-	c.Flags().StringVar(&devDomain, "dev-domain", "", "domain for shares (default dev.DOMAIN)")
 	c.Flags().BoolVar(&install, "install", false, "install missing Docker and Caddy")
 	c.Flags().StringVar(&wildcard, "wildcard", "", "one *.DOMAIN certificate via a DNS challenge (provider: cloudflare)")
 	c.Flags().StringVar(&tokenFile, "dns-token-file", "", "file with the DNS provider's API token (default: $CLOUDFLARE_API_TOKEN)")
@@ -608,16 +585,14 @@ func dnsProblems(si proto.ServerInfo) []string {
 	if si.PublicIP == "" {
 		return nil
 	}
-	var out []string
-	for _, d := range []string{si.BaseDomain, si.DevDomain} {
-		if d == "" || strings.HasSuffix(d, ".sslip.io") {
-			continue
-		}
-		if ips, _ := lookupHost("homebase-check." + d); !contains(ips, si.PublicIP) {
-			out = append(out, fmt.Sprintf("*.%s does not point at this server yet: add a DNS record *.%s → %s (type A, not proxied)", d, d, si.PublicIP))
-		}
+	d := si.BaseDomain
+	if d == "" || strings.HasSuffix(d, ".sslip.io") {
+		return nil
 	}
-	return out
+	if ips, _ := lookupHost("homebase-check." + d); !contains(ips, si.PublicIP) {
+		return []string{fmt.Sprintf("*.%s does not point at this server yet: add a DNS record *.%s → %s (type A, not proxied)", d, d, si.PublicIP)}
+	}
+	return nil
 }
 
 func contains(list []string, s string) bool {
@@ -657,7 +632,6 @@ type serverOverview struct {
 	Host   string             `json:"host"`
 	Server proto.ServerInfo   `json:"server"`
 	Apps   []*proto.AppStatus `json:"apps"`
-	Shares []*proto.Share     `json:"shares"`
 }
 
 func fetchServer(host string) (*serverOverview, error) {
@@ -668,12 +642,6 @@ func fetchServer(host string) (*serverOverview, error) {
 	out := &serverOverview{Host: host}
 	if err := r.Agent(nil, out, "list"); err != nil {
 		return nil, err
-	}
-	var sh struct {
-		Shares []*proto.Share `json:"shares"`
-	}
-	if err := r.Agent(nil, &sh, "share", "list"); err == nil {
-		out.Shares = sh.Shares
 	}
 	sort.Slice(out.Apps, func(i, j int) bool { return out.Apps[i].Name < out.Apps[j].Name })
 	return out, nil
@@ -697,21 +665,12 @@ func serverStatus() error {
 		u.OK("%s", host)
 		u.KV("System", fmt.Sprintf("linux/%s · docker %s · %s %s", si.Arch, si.Docker, si.Proxy, si.ProxyVersion))
 		u.KV("Apps", "https://<name>."+appsDomain(si))
-		if si.DevDomain != "" {
-			u.KV("Shares", "https://<name>."+si.DevDomain)
-		}
 		if si.MemTotal > 0 {
 			u.KV("Memory", humanBytes(si.MemAvailable)+" free of "+humanBytes(si.MemTotal))
 			u.KV("Disk", humanBytes(si.DiskFree)+" free of "+humanBytes(si.DiskTotal))
 			u.KV("Load", fmt.Sprintf("%.2f (%d cpu)", si.Load1, si.CPUs))
 		}
 		appTable(u, "APPS", o.Apps)
-		if len(o.Shares) > 0 {
-			u.Head("SHARED FROM MACS")
-			for _, s := range o.Shares {
-				u.Line(fmt.Sprintf("    %s  %s", u.p.blue(s.URL), u.p.dim("from "+s.MacName)))
-			}
-		}
 	})
 	return nil
 }

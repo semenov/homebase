@@ -62,15 +62,6 @@ func Run() error {
 	}
 	log.Printf("homebase proxy listening on %s (*.%s)", addr, cfg.Proxy.Domain)
 
-	saddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Proxy.SharePort))
-	// Without it only shares break, so *.localhost keeps working.
-	if sln, err := net.Listen("tcp", saddr); err != nil {
-		log.Printf("share listener: %v (shared servers won't be reachable; set proxy.share_port)", err)
-	} else {
-		log.Printf("share listener on %s", saddr)
-		go func() { log.Fatal(http.Serve(sln, http.HandlerFunc(p.serveShared))) }()
-	}
-
 	pub := bonjour.NewPublisher()
 	go p.announce(pub)
 	sig := make(chan os.Signal, 1)

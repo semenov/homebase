@@ -97,7 +97,7 @@ func newRoot() *cobra.Command {
 	}
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
-		shareCmd(), unshareCmd(), envCmd(), initCmd(), uninstallCmd(),
+		envCmd(), initCmd(), uninstallCmd(),
 		deployCmd(), rollbackCmd(), dbCmd(), destroyCmd(), ejectCmd(), serverCmd(),
 		agentsCmd(), docsCmd(), version, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
@@ -148,15 +148,13 @@ func helpText() string {
 	b.WriteString("\n  " + p.violet("ON THIS MAC") + p.dim("  (the current folder's dev server; -a NAME for another)") + "\n")
 	rows(18,
 		cmdDoc{"homebase [dir]", "start the project here (also: homebase start)"},
-		cmdDoc{"status", "dev server, share and deployed app of this project"},
+		cmdDoc{"status", "dev server and deployed app of this project"},
 		cmdDoc{"ls", "every dev server, and the apps on your server"},
 		cmdDoc{"logs", "its output  (-f to follow, -n for line count)"},
 		cmdDoc{"open", "open it in the browser"},
 		cmdDoc{"restart", "restart it, re-reading homebase.toml"},
 		cmdDoc{"stop", "stop it (stays stopped after a reboot)"},
 		cmdDoc{"forget", "stop it and remove it from homebase; files stay"},
-		cmdDoc{"share", "publish at https://<name>.dev.<domain>, behind a secret link"},
-		cmdDoc{"unshare", "stop publishing it"},
 		cmdDoc{"env", "its [env] in homebase.toml  (set K=V, unset K)"},
 		cmdDoc{"init", "set up this Mac  (--lan)"},
 		cmdDoc{"uninstall", "stop everything homebase runs here; settings stay"},

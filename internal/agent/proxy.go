@@ -23,7 +23,7 @@ func unroute(cfg *serverConfig, a *proto.App) error {
 	return nginxUnroute(cfg, a)
 }
 
-// reroute re-applies the routes of all apps and shares, e.g. after switching proxies.
+// reroute re-applies the routes of all apps, e.g. after switching proxies.
 func reroute(cfg *serverConfig) {
 	apps, _ := listApps()
 	for _, a := range apps {
@@ -36,17 +36,5 @@ func reroute(cfg *serverConfig) {
 			continue
 		}
 		saveApp(a)
-	}
-	shares, _ := listShares()
-	tunnels, _ := readTunnels()
-	for _, sh := range shares {
-		if t := tunnels[sh.Mac]; t != nil {
-			progress("Re-routing the share %s", sh.Host)
-			if _, err := routeShare(cfg, sh, t.Port); err != nil {
-				progress("  failed: %v", err)
-				continue
-			}
-			writeJSON(shareFile(sh.Name), sh)
-		}
 	}
 }

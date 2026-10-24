@@ -193,9 +193,6 @@ func runUp(arg string, o upOpts) error {
 	}
 
 	srv := &config.Server{Dir: dir, Command: command, Port: port, Env: env}
-	if old != nil {
-		srv.Share = old.Share
-	}
 	cfg.Servers[name] = srv
 
 	label := serverLabelPrefix + name

@@ -16,8 +16,9 @@ import (
 const (
 	serverLabelPrefix = "dev.homebase.server."
 	proxyLabel        = "dev.homebase.proxy"
-	// tunnelLabel keeps the SSH tunnel to the server open while servers are
-	// shared. (Older versions ran cloudflared under it.)
+	// tunnelLabel is the launch agent older versions published dev servers
+	// with (an SSH tunnel to the server, before that cloudflared); dropTunnel
+	// removes it.
 	tunnelLabel = "dev.homebase.tunnel"
 )
 
@@ -40,6 +41,7 @@ func loadConfig() (*config.Config, error) {
 	if err != nil {
 		return nil, errf(CodeConfig, "fix or delete "+short(config.Path()), "%v", err)
 	}
+	dropTunnel()
 	return cfg, nil
 }
 
@@ -153,9 +155,6 @@ type serverInfo struct {
 	URL       string            `json:"url"` // the best local URL: via the proxy if it runs
 	LocalURL  string            `json:"local_url"`
 	LANURL    string            `json:"lan_url,omitempty"`
-	PublicURL string            `json:"public_url,omitempty"`
-	Shared    string            `json:"shared,omitempty"` // private | locked (no token yet)
-	ShareLink string            `json:"share_link,omitempty"`
 	Dir       string            `json:"dir"`
 	Command   string            `json:"command"`
 	Env       map[string]string `json:"env,omitempty"`
@@ -202,11 +201,6 @@ func info(cfg *config.Config, name string) serverInfo {
 	if cfg.Proxy.LAN {
 		in.LANURL = cfg.LANURL(name)
 	}
-	if s.Share != nil && cfg.PublicURL(name) != "" {
-		in.PublicURL = cfg.PublicURL(name)
-		in.Shared = shareKind(s.Share)
-		in.ShareLink = shareLink(cfg, name)
-	}
 	return in
 }
 
@@ -249,13 +243,10 @@ type machineInfo struct {
 	Server *machineServer `json:"server,omitempty"`
 }
 
-// machineServer is the server this Mac deploys to and shares through.
+// machineServer is the server this Mac deploys to.
 type machineServer struct {
-	Host      string `json:"host"`
-	Domain    string `json:"domain,omitempty"`     // apps: <name>.<domain>
-	DevDomain string `json:"dev_domain,omitempty"` // shares: <name>.<dev_domain>
-	Shares    int    `json:"shares"`
-	Tunnel    bool   `json:"tunnel"` // the tunnel for shares runs
+	Host   string `json:"host"`
+	Domain string `json:"domain,omitempty"` // apps: <name>.<domain>
 }
 
 func machine(cfg *config.Config) machineInfo {
@@ -268,17 +259,7 @@ func machine(cfg *config.Config) machineInfo {
 		}
 	}
 	if r := cfg.Remote; r != nil {
-		m.Server = &machineServer{Host: r.Host, Domain: r.Domain, DevDomain: r.DevDomain,
-			Shares: len(sharedNames(cfg)), Tunnel: launchd.Get(tunnelLabel).Running}
+		m.Server = &machineServer{Host: r.Host, Domain: r.Domain}
 	}
 	return m
-}
-
-// shareKind is "locked" for a share without a token, which older versions
-// made public: it opens for nobody until `homebase share` gives it one.
-func shareKind(sh *config.Share) string {
-	if sh.Token == "" {
-		return "locked"
-	}
-	return "private"
 }

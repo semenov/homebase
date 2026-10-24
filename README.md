@@ -23,11 +23,6 @@ $ cd my-app && homebase
     Command   pnpm dev --port $PORT --strictPort
     Logs      ~/Library/Logs/homebase/my-app.log
 
-$ homebase share
-  ● my-app is shared
-
-    Link      https://my-app.dev.example.com/?homebase_token=…
-
 $ homebase deploy
   → Deploying my-app to root@203.0.113.10 (node-static, port 80)
   → Building the image for linux/amd64
@@ -52,10 +47,11 @@ remember, servers that stop when an agent session ends, and a separate setup for
   HTTPS. No registry, no control panel. The new version must answer before traffic switches, so
   a broken build never replaces a working one.
 - **Real URLs.** `http://my-app.localhost` on your Mac, `http://my-app.local` on your phone,
-  `https://my-app.dev.example.com` for a dev server you share, and `https://my-app.example.com`
-  in production.
-- **Your own server, any DNS.** One wildcard DNS record at any provider, set up once. Sharing and
-  deploying never touch DNS. Without a domain, `sslip.io` addresses work right away.
+  and `https://my-app.example.com` in production.
+- **Your own server, any DNS.** One wildcard DNS record at any provider, set up once. Deploying
+  never touches DNS. Without a domain, `sslip.io` addresses work right away.
+- **Nothing on your Mac faces the internet.** A dev server runs as you, with your files and keys,
+  so homebase never publishes it. What should be public is deployed into a container.
 - **Settings live in the project.** `homebase.toml` holds how to start the dev server and how
   to deploy. Commit it, and a teammate or an agent with a fresh clone only has to run `homebase`.
 - **Built for agents.** Never interactive, `--json` everywhere, stable error codes with hints
@@ -114,8 +110,7 @@ homebase server add root@203.0.113.10 --install --domain example.com
 
 This installs Docker and Caddy if they are missing and makes the server your default. Then add
 one DNS record at your DNS provider: `*.example.com → 203.0.113.10` (type A; if the provider is
-Cloudflare, not proxied). It covers both the apps (`<name>.example.com`) and shared dev servers
-(`<name>.dev.example.com`). Without `--domain`, apps get `https://<name>.203-0-113-10.sslip.io`,
+Cloudflare, not proxied). Without `--domain`, apps get `https://<name>.203-0-113-10.sslip.io`,
 which needs no DNS at all.
 
 ```sh
@@ -126,7 +121,7 @@ homebase logs --prod -f         # the container's output
 homebase rollback               # back to the previous release
 homebase env set API_KEY=… --prod   # secrets live on the server; the app restarts
 homebase db add                 # a Postgres database; the app gets DATABASE_URL
-homebase server                 # the server: domains, memory, disk, apps, shares
+homebase server                 # the server: domains, memory, disk, apps
 ```
 
 Commands that exist on both sides (`status`, `logs`, `open`, `restart`, `env`) act on your Mac;
@@ -157,27 +152,16 @@ switches; if it fails, the old release keeps serving.
 Every deploy shows what goes into the image and warns about secrets like `.env`.
 `homebase eject` writes the generated Dockerfile into the project when you want control.
 
-## Sharing a dev server
+## Showing your work to others
 
-```sh
-homebase share               # → https://my-app.dev.example.com/?homebase_token=…
-homebase share --new-token   # replace the token; old links stop working
-homebase unshare
-```
+homebase doesn't publish dev servers from your Mac, not even behind a secret link. A dev server
+runs as you, with your files, SSH keys and browser sessions, and new holes in runtimes (Node,
+Python, Go) are exploited within days of being published. Earlier versions had
+`homebase share`; updating removes those shares and their tunnel.
 
-Your Mac keeps an SSH tunnel open to your server, and the server's Caddy sends
-`<name>.dev.example.com` into it. Your Mac's address stays hidden, there is no request time
-limit or upload cap, and while the Mac sleeps the URL shows an "offline" page.
-
-- **What the app sees:** `Host: my-app.localhost` (so dev servers' host checks pass), the
-  public host in `X-Forwarded-Host`, `X-Forwarded-Proto: https`, and the visitor's IP in
-  `X-Forwarded-For`.
-- **Names are unique.** The server hands out the names, so a shared dev server can never take
-  the name of a deployed app, and two Macs can't share the same name.
-- **Always behind a token:** open the printed link once per browser; apps and scripts send the
-  token in an `X-Homebase-Token` header. Your app never sees the token. There are no public
-  shares: a dev server runs on your Mac as you, so a hole in it or in its runtime (Node,
-  Python, Go) must not be open to the whole internet. To publish for everyone, `homebase deploy`.
+To show something, deploy it: `homebase deploy` runs it in a container on your server, where a
+hole in it stays away from your Mac. On your own network, `homebase init --lan` makes dev
+servers reachable at `http://<name>.local`.
 
 ## homebase.toml
 
@@ -228,7 +212,6 @@ starting a server that would crash.
 | `http://localhost:<port>` | the dev server, on this Mac | nothing |
 | `http://<name>.localhost` | the dev server, on this Mac | `homebase init` |
 | `http://<name>.local` | the dev server, from phones and computers on your network | `homebase init --lan` |
-| `https://<name>.dev.<domain>` | a shared dev server, from anywhere | `homebase server add`, then `homebase share` |
 | `https://<name>.<domain>` | the deployed app | `homebase server add`, then `homebase deploy` |
 
 - **`*.localhost` needs no DNS setup:** macOS resolves it to 127.0.0.1 itself. The proxy listens
@@ -238,7 +221,7 @@ starting a server that would crash.
 - **`.local` names** are announced over Bonjour through the Mac's own mDNSResponder, on the Wi-Fi
   or Ethernet address (never a VPN's). iOS and macOS resolve them natively; networks that keep
   devices apart (many guest and office Wi-Fi networks) block it. It is plain HTTP, so phone
-  browsers turn off features that need a secure context; share the server when you need those.
+  browsers turn off features that need a secure context; deploy the app when you need those.
 
 ## Using homebase with AI agents
 
@@ -267,13 +250,12 @@ For scripts and agents, every command takes `--json`:
 | Command | What it does |
 |---|---|
 | `homebase [dir]` | Detect, start and wait for the dev server (`--start`, `--port`, `--env`, `--no-save`, `--timeout`). Same as `homebase start` |
-| `homebase status [--prod\|--local]` | This project: dev server, share, and the deployed app |
+| `homebase status [--prod\|--local]` | This project: dev server and the deployed app |
 | `homebase ls [--local]` | Every dev server, the apps on your server, and the setup |
-| `homebase logs [-f] [-n 50] [--prod]` | The dev server's (or the app's) output. `logs proxy` and `logs tunnel` show homebase's own |
+| `homebase logs [-f] [-n 50] [--prod]` | The dev server's (or the app's) output. `logs proxy` shows homebase's own |
 | `homebase open [--prod]` | Open it in the browser |
 | `homebase restart [--prod]` / `stop` | Restart, re-reading homebase.toml / stop. `--all` for every dev server |
 | `homebase forget` | Stop the dev server and remove it from homebase. Files are not touched |
-| `homebase share [--new-token]` / `unshare` | Publish the dev server at `https://<name>.dev.<domain>` / stop |
 | `homebase env [set K=V \| unset K] [--prod]` | `[env]` in homebase.toml, or the app's variables on the server |
 | `homebase init [--lan]` | Set up this Mac. Safe to run again |
 | `homebase uninstall` | Stop everything homebase runs on this Mac (do this before `brew uninstall`). Settings are kept |
@@ -282,7 +264,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |
-| `homebase server add user@host` / `server` | Set up a server (`--install`, `--domain`, `--dev-domain`, `--wildcard`) / see how it does |
+| `homebase server add user@host` / `server` | Set up a server (`--install`, `--domain`, `--wildcard`) / see how it does |
 | `homebase agents install\|uninstall\|status` | Tell your coding agents about homebase |
 | `homebase docs` | The full guide, plus a plan for the current folder |
 
@@ -296,8 +278,8 @@ On your Mac:
 |---|---|
 | A dev server | launch agent `~/Library/LaunchAgents/dev.homebase.server.<name>.plist`, running `zsh -lc "<start>"` in the project folder with `PORT` set |
 | Its output | `~/Library/Logs/homebase/<name>.log` |
-| The proxy and the tunnel | launch agents `dev.homebase.proxy` and `dev.homebase.tunnel` (only while something is shared), with logs in `proxy.log` and `tunnel.log` |
-| Registry: folders, ports, shares, the server | `~/.config/homebase/servers.yaml` (mode 0600; `$HOMEBASE_CONFIG` overrides the path) |
+| The proxy | launch agent `dev.homebase.proxy`, with its log in `proxy.log` |
+| Registry: folders, ports, the server | `~/.config/homebase/servers.yaml` (mode 0600; `$HOMEBASE_CONFIG` overrides the path) |
 | Per-project settings | `homebase.toml`, meant to be committed |
 
 On your server, everything goes through `ssh`, so your keys, `~/.ssh/config` and ssh-agent work
@@ -314,15 +296,13 @@ homebase deploy ── docker build (linux/amd64|arm64)
                                                  ├─ run the release command (if any)
                                                  ├─ point Caddy at it (caddy reload, atomic)
                                                  └─ stop the old container
-
-homebase share ── ssh -R ──────────────────▶  127.0.0.1:30000+ ◀─ Caddy ◀─ https://<name>.dev.<domain>
 ```
 
 | On the server | What |
 |---|---|
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase |
-| `/var/lib/ship/` | app state, env vars (mode 0600), shares, database backups |
-| `/etc/caddy/ship/<app>.caddy` | one route per app (and `_dev-<name>.caddy` per share), imported from `/etc/caddy/Caddyfile` |
+| `/var/lib/ship/` | app state, env vars (mode 0600), database backups |
+| `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*`, `ship-postgres` |
 
 Every deploy reloads Caddy. The routes homebase writes set `stream_close_delay`, so a reload

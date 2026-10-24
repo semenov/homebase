@@ -1,6 +1,6 @@
 ---
 name: homebase
-description: Run a project's dev server on this Mac and deploy it to the user's own server with the `homebase` CLI (background launchd service with a stable http://<name>.localhost URL and logs; zero-downtime Docker deploys with HTTPS, Postgres and persistent volumes; sharing dev servers at https://<name>.dev.<domain>). Use when the user asks to run, start, serve, restart or stop a dev server, open the app locally, check why it is not running, show it on a phone or to someone else, or deploy, ship or publish an app (including "deploy to user@host"), add a database, check prod status or logs, roll back, or set production env vars.
+description: Run a project's dev server on this Mac and deploy it to the user's own server with the `homebase` CLI (background launchd service with a stable http://<name>.localhost URL and logs; zero-downtime Docker deploys with HTTPS, Postgres and persistent volumes). Use when the user asks to run, start, serve, restart or stop a dev server, open the app locally, check why it is not running, show it on a phone, or deploy, ship or publish an app (including "deploy to user@host"), add a database, check prod status or logs, roll back, or set production env vars.
 ---
 
 <!-- managed by `homebase agents`; reinstall with `homebase agents install`, remove with `homebase agents uninstall` -->
@@ -44,9 +44,10 @@ Deploy:
 Rules:
 
 - Leave dev servers running unless the user wants them stopped (`homebase stop`).
-- Never run `homebase share`, `init`, `uninstall` or `server add` unless the user asks: they
-  publish servers on the internet or change the whole machine. Share links with a token are
-  secrets; only show them to the user.
+- Never run `homebase init`, `uninstall` or `server add` unless the user asks: they change the
+  whole machine or the server.
+- Never expose a dev server on this Mac to the internet (ngrok, cloudflared, port forwarding):
+  it runs as the user. To show a project to others, deploy it.
 - `homebase destroy --yes` removes the deployed app but keeps its data; add `--data` only when
   the user explicitly asks to delete it.
 

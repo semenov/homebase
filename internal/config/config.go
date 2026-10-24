@@ -20,9 +20,6 @@ import (
 const (
 	DefaultProxyPort = 80
 	DefaultDomain    = "localhost"
-	// DefaultSharePort is the loopback port where the proxy receives shared
-	// traffic, through the tunnel from the server.
-	DefaultSharePort = 8780
 	firstAutoPort    = 4000
 )
 
@@ -34,33 +31,15 @@ type Proxy struct {
 	// interfaces (macOS only allows :80 without root that way), so without
 	// this it rejects non-loopback clients.
 	LAN bool `yaml:"lan,omitempty"`
-	// SharePort receives shared traffic on 127.0.0.1 (DefaultSharePort).
-	SharePort int `yaml:"share_port,omitempty"`
 }
 
-// Remote is the user's own server: deploys go there, and shared dev servers
-// are published through it at https://<name>.<DevDomain>.
+// Remote is the user's own server, where deploys go. Dev servers on this Mac
+// are never published through it: they run as the user, so they must not be
+// reachable from the internet. (Older versions had shares; their settings in
+// this file are dropped on the next save.)
 type Remote struct {
-	Host string `yaml:"host"` // ssh target, user@host
-	// MacID names this Mac on the server; it owns the Mac's shares.
-	MacID string `yaml:"mac_id,omitempty"`
-	// Domain and DevDomain are cached from the server for display.
-	Domain    string `yaml:"domain,omitempty"`
-	DevDomain string `yaml:"dev_domain,omitempty"`
-}
-
-// LegacyTunnel is the Cloudflare Tunnel older versions published shares
-// through. It is only read, so that `homebase init` can remove it.
-type LegacyTunnel struct {
-	Name   string `yaml:"name"`
-	ID     string `yaml:"id"`
-	Domain string `yaml:"domain"`
-}
-
-// Share marks a server as published through the server. It only opens with
-// Token; a share without one (a public share of older versions) opens for nobody.
-type Share struct {
-	Token string `yaml:"token,omitempty"`
+	Host   string `yaml:"host"`             // ssh target, user@host
+	Domain string `yaml:"domain,omitempty"` // cached from the server for display
 }
 
 type Server struct {
@@ -68,13 +47,11 @@ type Server struct {
 	Command string            `yaml:"command"`
 	Port    int               `yaml:"port"`
 	Env     map[string]string `yaml:"env,omitempty"`
-	Share   *Share            `yaml:"share,omitempty"`
 }
 
 type Config struct {
 	Proxy   Proxy              `yaml:"proxy"`
 	Remote  *Remote            `yaml:"server,omitempty"`
-	Tunnel  *LegacyTunnel      `yaml:"tunnel,omitempty"`
 	Servers map[string]*Server `yaml:"servers"`
 }
 
@@ -115,9 +92,6 @@ func Load() (*Config, error) {
 	}
 	if c.Proxy.Domain == "" {
 		c.Proxy.Domain = DefaultDomain
-	}
-	if c.Proxy.SharePort == 0 {
-		c.Proxy.SharePort = DefaultSharePort
 	}
 	if c.Servers == nil {
 		c.Servers = map[string]*Server{}
@@ -181,7 +155,7 @@ func (c *Config) Get(name string) (*Server, error) {
 // FreePort returns the lowest port >= 4000 that is neither assigned to
 // another server nor currently accepting connections.
 func (c *Config) FreePort() int {
-	used := map[int]bool{c.Proxy.Port: true, c.Proxy.SharePort: true}
+	used := map[int]bool{c.Proxy.Port: true}
 	for _, s := range c.Servers {
 		used[s.Port] = true
 	}
@@ -197,14 +171,6 @@ func (c *Config) URL(name string) string { return c.url(name + "." + c.Proxy.Dom
 
 // LANURL is the address other devices use, e.g. http://api.local.
 func (c *Config) LANURL(name string) string { return c.url(name + ".local") }
-
-// PublicURL is the shared address of a server, or "" without a server.
-func (c *Config) PublicURL(name string) string {
-	if c.Remote == nil || c.Remote.DevDomain == "" {
-		return ""
-	}
-	return "https://" + name + "." + c.Remote.DevDomain
-}
 
 func (c *Config) url(host string) string {
 	if c.Proxy.Port != 80 {

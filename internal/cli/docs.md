@@ -5,7 +5,7 @@ homebase runs your projects in two places:
 - On this Mac, the dev server. Each one is a launchd agent: it runs in the background,
   survives the end of your terminal or agent session, restarts after a crash, comes back
   after a reboot (until stopped) and logs to a file. A small proxy gives it a stable URL,
-  http://<name>.localhost. `homebase share` publishes it at https://<name>.dev.<domain>.
+  http://<name>.localhost. It is never published to the internet: it runs as the user.
 - On your server (any VPS you can ssh into), the deployed app ("prod"). `homebase deploy`
   builds a Docker image, uploads it over SSH and releases it behind Caddy (or an existing
   nginx) with HTTPS at https://<name>.<domain>. Releases have zero downtime: the new
@@ -59,8 +59,8 @@ Once per server (any Ubuntu/Debian VPS you can ssh into as root or with password
 
     homebase server add root@1.2.3.4 --install [--domain example.com]
 
---install sets up Docker and Caddy. With --domain, apps get https://<name>.example.com and
-shares https://<name>.dev.example.com; the DNS is one record *.example.com → the server's IP
+--install sets up Docker and Caddy. With --domain, apps get https://<name>.example.com; the
+DNS is one record *.example.com → the server's IP
 (not proxied), set up once at any DNS provider. Without a domain they get
 https://<name>.<ip-with-dashes>.sslip.io, which needs no DNS at all.
 
@@ -120,19 +120,13 @@ Migrations: `release = "npm run migrate"` under [deploy]. It runs once in the ne
 the app's env and volumes, before traffic switches; if it fails (`release_command_failed`),
 the old release keeps serving. It does not run on rollback or restart.
 
-## Sharing a dev server
+## Showing a project to others
 
-    homebase share [--new-token]
-
-Publishes the dev server on this Mac at https://<name>.dev.<domain> through your server: the
-Mac keeps an SSH tunnel open to it, and the server's proxy sends the name into the tunnel.
-DNS is not touched (the wildcard record covers it). It always needs a secret token (a link
-that sets a cookie, or an X-Homebase-Token header): there are no public shares, since the dev
-server runs on the Mac as the user. --new-token replaces the token. The app sees
-Host <name>.localhost (so dev servers' host checks pass), the public host in
-X-Forwarded-Host, X-Forwarded-Proto https, and the visitor's IP in X-Forwarded-For.
-While the Mac sleeps, the URL shows an "offline" page (with Caddy; servers that use
-nginx answer 502).
+There is no way to publish a dev server from this Mac: it runs as the user, with their files
+and keys, so a hole in it or its runtime would be a hole into the Mac. (`homebase share` of
+older versions is gone; updating removes those shares and their tunnel.) To show a project,
+deploy it (`homebase deploy`): it runs in a container on the server. Devices on the same
+network can open dev servers at http://<name>.local after `homebase init --lan`.
 
 ## homebase.toml
 
@@ -163,7 +157,7 @@ An old ship.toml is read as [deploy] and moved into homebase.toml on the next sa
 On this Mac:
 
     homebase [dir]          start the dev server (see above); `homebase start` is the same
-    homebase status         this project: dev server, share, and the deployed app if any
+    homebase status         this project: dev server and the deployed app if any
                             (--local: no SSH; --prod: only the deployed app)
     homebase ls             all dev servers, the apps on your server, and the setup (--local)
     homebase logs [-n 50]   the dev server's output; -f follows (never returns)
@@ -171,8 +165,6 @@ On this Mac:
     homebase restart        restart, re-reading homebase.toml (--all for every server)
     homebase stop           stop it; it stays stopped after a reboot (--all)
     homebase forget         stop it and remove it from homebase; files are not touched
-    homebase share          publish at https://<name>.dev.<domain>, behind a secret link
-    homebase unshare        stop publishing
     homebase env [set K=V | unset K]   [env] in homebase.toml, then restart
     homebase init           set up this Mac (proxy; --lan)
     homebase uninstall      stop everything homebase runs here; settings are kept
@@ -195,9 +187,9 @@ On your server:
     homebase destroy --yes          remove the app; KEEPS volumes, database, env
     homebase destroy --data --yes   also delete them (a final database backup is kept)
     homebase eject [--force]        write the generated Dockerfile + .dockerignore
-    homebase server add user@host [--install] [--domain D] [--dev-domain D] [--no-default]
+    homebase server add user@host [--install] [--domain D] [--no-default]
                     [--wildcard cloudflare --dns-token-file FILE]   one *.D certificate
-    homebase server                 the server: domains, memory, disk, apps, shares
+    homebase server                 the server: domains, memory, disk, apps
 
 Both:
 
@@ -215,7 +207,6 @@ Domain of an app: --domain, [deploy] domain, the one it had, <name>.<server doma
     http://localhost:<port>          the dev server, always
     http://<name>.localhost          through the proxy (`homebase init`)
     http://<name>.local              other devices on the network (`homebase init --lan`)
-    https://<name>.dev.<domain>      a shared dev server, from anywhere (`homebase share`)
     https://<name>.<domain>          the deployed app
 
 ## JSON output
@@ -225,9 +216,9 @@ With --json stdout is exactly one object; progress goes to stderr:
     {"ok": true, "data": {...}}
     {"ok": false, "error": {"code": "...", "message": "...", "hint": "...", "logs": "..."}}
 
-Dev server objects (homebase, status, share) have: name, state (running|stopped|crashed|
-exited), last_exit, pid, uptime, port, listening, url, local_url, lan_url, public_url,
-shared (private, or locked: no token yet), share_link, dir, command, env, log. `status` adds `prod` (the
+Dev server objects (homebase, status) have: name, state (running|stopped|crashed|
+exited), last_exit, pid, uptime, port, listening, url, local_url, lan_url, dir, command,
+env, log. `status` adds `prod` (the
 deployed app, as `status --prod` returns it) or `prod_error` when the project has a [deploy]
 table. `homebase ls` returns {"servers": [...], "machine": {...}, "deployed": {...}}.
 
@@ -246,7 +237,6 @@ volume_bytes, database_bytes).
     stack_not_detected      3     pass --start '<cmd>' (or add a Dockerfile to deploy)
     dependencies_missing    3     run the install command in the hint
     server_not_ready        3     the server lacks Docker or a proxy: server add --install
-    share_taken             3     another Mac (or an app) has that name; rename the project
     build_failed            4     docker build failed; see logs
     upload_failed           4     the image didn't reach the server
     port_in_use             5     another program holds the port: --port N
@@ -272,8 +262,9 @@ volume_bytes, database_bytes).
 - Never run `homebase logs -f`; use `homebase logs -n 100` (or `--prod`).
 - Secrets go to the server with `homebase env set KEY=value --prod`; never put them in
   homebase.toml, which is committed.
-- Ask before `homebase share`, `init`, `uninstall` and `server add`: they publish things on
-  the internet or change the whole machine. Share links with a token are secrets.
+- Ask before `homebase init`, `uninstall` and `server add`: they change the whole machine
+  or the server. Never expose a dev server on this Mac to the internet by other means
+  (ngrok, cloudflared, port forwarding); deploy it instead.
 - `homebase destroy` requires --yes and keeps data; only add --data when the user explicitly
   asks to delete the app's data.
 - Leave dev servers running when you are done unless the user wants them stopped.
@@ -281,9 +272,9 @@ volume_bytes, database_bytes).
 ## Files
 
     homebase.toml                         per project, meant to be committed
-    ~/.config/homebase/servers.yaml       registry: folders, ports, shares, server (0600)
+    ~/.config/homebase/servers.yaml       registry: folders, ports, server (0600)
     ~/Library/LaunchAgents/dev.homebase.* launch agents
-    ~/Library/Logs/homebase/<name>.log    logs (also proxy.log, tunnel.log)
+    ~/Library/Logs/homebase/<name>.log    logs (also proxy.log)
 
 On the server: /usr/local/bin/shipd (homebase's helper, installed and updated
 automatically), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/,

@@ -60,11 +60,6 @@ func showStatus(cfg *config.Config, name, headline string, prod *prodResult) {
 		if in.LANURL != "" {
 			u.KV("Network", in.LANURL)
 		}
-		if in.Shared == "locked" {
-			u.KV("Shared", in.PublicURL+u.p.amber(" (locked: run homebase share to get a token)"))
-		} else if in.PublicURL != "" {
-			u.KV("Shared", in.PublicURL+u.p.dim(" (private)"))
-		}
 		u.KV("Port", strconv.Itoa(in.Port))
 		if in.PID > 0 {
 			u.KV("Process", fmt.Sprintf("%d, up %s", in.PID, in.Uptime))
@@ -139,7 +134,7 @@ func statusCmd() *cobra.Command {
 	var local bool
 	c := &cobra.Command{
 		Use:   "status",
-		Short: "This project: the dev server, its share and the deployed app",
+		Short: "This project: the dev server and the deployed app",
 		Long: `Shows the dev server of the current folder on this Mac (state, URLs, port, logs)
 and, if the project was deployed, the app on your server. --prod shows only the
 deployed app; --local only the dev server (no SSH).`,
@@ -254,7 +249,7 @@ func list(cfg *config.Config, overview, withServer bool) {
 		case overview || len(servers) == 0:
 			u.Hint("Start a project with", "cd my-app && homebase")
 		case m.Server == nil:
-			u.Hint("Deploy and share through your own server:", "homebase server add user@host")
+			u.Hint("Deploy to your own server:", "homebase server add user@host")
 		}
 	})
 }
@@ -279,15 +274,8 @@ func table(u *UI, servers []serverInfo) {
 		if s.State != "running" {
 			plainURL = map[bool]string{true: "crashed (exit " + s.LastExit + ")", false: "stopped"}[s.State == "crashed"]
 		}
-		extra := ""
-		switch s.Shared {
-		case "private":
-			extra = "  " + u.p.dim("shared")
-		case "locked":
-			extra = "  " + u.p.amber("share needs a token: homebase share -a "+s.Name)
-		}
-		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s%s", mark, s.Name, strings.Repeat(" ", nameW-len(s.Name)),
-			url, strings.Repeat(" ", max(0, urlW-utf8.RuneCountInString(plainURL))), u.p.dim(short(s.Dir)), extra))
+		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s", mark, s.Name, strings.Repeat(" ", nameW-len(s.Name)),
+			url, strings.Repeat(" ", max(0, urlW-utf8.RuneCountInString(plainURL))), u.p.dim(short(s.Dir))))
 	}
 }
 
@@ -315,16 +303,11 @@ func machineLines(u *UI, m machineInfo) {
 		u.KV("Server", onOff(false, "none"))
 		return
 	}
-	s := m.Server
-	ok := s.Shares == 0 || s.Tunnel
-	text := s.Host
-	if s.DevDomain != "" {
-		text += u.p.dim(" · shares https://<name>." + s.DevDomain)
+	text := m.Server.Host
+	if m.Server.Domain != "" {
+		text += u.p.dim(" · apps https://<name>." + m.Server.Domain)
 	}
-	if !ok {
-		text += " " + u.p.amber("(tunnel not running: homebase init)")
-	}
-	u.KV("Server", onOff(ok, text))
+	u.KV("Server", onOff(true, text))
 }
 
 func logsCmd() *cobra.Command {
@@ -332,13 +315,13 @@ func logsCmd() *cobra.Command {
 	var lines int
 	var since string
 	c := &cobra.Command{
-		Use:   "logs [proxy|tunnel]",
+		Use:   "logs [proxy]",
 		Short: "Show the dev server's output, or with --prod the deployed app's",
 		Long: `Shows the last lines of the dev server's log. -f keeps following it.
-` + "`homebase logs proxy`" + ` and ` + "`homebase logs tunnel`" + ` show homebase's own services.
+` + "`homebase logs proxy`" + ` shows homebase's own proxy.
 With --prod: the deployed app's container logs from the server.`,
 		Args:      cobra.MaximumNArgs(1),
-		ValidArgs: []string{"proxy", "tunnel"},
+		ValidArgs: []string{"proxy"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flagProd {
 				if len(args) > 0 {
@@ -368,8 +351,8 @@ With --prod: the deployed app's container logs from the server.`,
 			}
 			name := ""
 			if len(args) == 1 {
-				if args[0] != "proxy" && args[0] != "tunnel" {
-					return errf(CodeUsage, "for a server, run it in the project folder or pass -a NAME", "logs takes only `proxy` or `tunnel`")
+				if args[0] != "proxy" {
+					return errf(CodeUsage, "for a server, run it in the project folder or pass -a NAME", "logs takes only `proxy`")
 				}
 				name = args[0]
 			} else {
@@ -576,17 +559,9 @@ A deployed app keeps running; ` + "`homebase destroy`" + ` removes that.`,
 			if err := saveConfig(cfg); err != nil {
 				return err
 			}
-			var unshareErr error
-			if s.Share != nil {
-				unshareErr = unpublish(cfg, name)
-				stopTunnelIfUnused(cfg)
-			}
 			emit(map[string]any{"forgotten": name}, func(u *UI) {
 				u.Off("Forgot %s", name)
 				u.Para("Its folder %s is untouched.", short(s.Dir))
-				if unshareErr != nil {
-					u.Para("Its share route stays on the server (%v); it answers 404.", unshareErr)
-				}
 			})
 			return nil
 		},

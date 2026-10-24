@@ -29,13 +29,13 @@ homebase binary).
   homebase init --lan    also http://<name>.local for phones and other devices
                          on your network (Bonjour)
 
---no-lan turns LAN access off again. Public URLs for shared servers come from
-your own server: see ` + "`homebase server add`" + `.`,
+--no-lan turns LAN access off again. Nothing on this Mac is published to the
+internet; deploy to your server for that (` + "`homebase deploy`" + `).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tunnel != "" || noTunnel {
-				return errf(CodeUsage, "share through your own server instead: homebase server add user@host --domain example.com",
-					"--tunnel is gone: homebase no longer uses Cloudflare tunnels")
+				return errf(CodeUsage, "deploy to your own server instead: homebase server add user@host, then homebase deploy",
+					"--tunnel is gone: homebase no longer publishes dev servers on this Mac")
 			}
 			if lan && noLAN {
 				return errf(CodeUsage, "", "contradicting flags")
@@ -50,16 +50,11 @@ your own server: see ` + "`homebase server add`" + `.`,
 			if lan || noLAN {
 				cfg.Proxy.LAN = lan
 			}
-			legacy := dropLegacyTunnel(cfg)
 			// (Re)start the proxy: it reads the LAN setting at startup, and
 			// this picks up a new homebase binary too.
 			step("Starting the proxy")
 			if err := installProxy(); err != nil {
 				return err
-			}
-			var shareErr error
-			if shared := sharedNames(cfg); len(shared) > 0 {
-				shareErr = republish(cfg, shared)
 			}
 			if err := saveConfig(cfg); err != nil {
 				return err
@@ -72,10 +67,6 @@ your own server: see ` + "`homebase server add`" + `.`,
 				if m.LAN.On {
 					u.Para("Anyone on your network can open your servers at http://<name>.local.")
 				}
-				if shareErr != nil {
-					u.Warn("Shared servers are not reachable: %v", shareErr)
-				}
-				legacyNotice(u, legacy)
 				if hint := agentsHint(); hint != "" {
 					u.Hint("Tell your coding agents about homebase:", "homebase agents install")
 				}
@@ -91,27 +82,6 @@ your own server: see ` + "`homebase server add`" + `.`,
 	c.Flags().MarkHidden("tunnel")
 	c.Flags().MarkHidden("no-tunnel")
 	return c
-}
-
-// republish makes sure shared servers are reachable: their routes exist on
-// the server (after a move from the Cloudflare tunnel, or to another server)
-// and the tunnel runs, restarted so that it uses this homebase binary.
-func republish(cfg *config.Config, names []string) error {
-	if cfg.Remote == nil {
-		return errf(CodeConfig, "", "there is no server to share %s through: homebase server add user@host", strings.Join(names, ", "))
-	}
-	ensureMacID(cfg)
-	step("Publishing %s through %s", strings.Join(names, ", "), cfg.Remote.Host)
-	r, err := Connect(cfg.Remote.Host)
-	if err != nil {
-		return err
-	}
-	for _, n := range names {
-		if _, err := publish(r, cfg, n); err != nil {
-			return err
-		}
-	}
-	return ensureTunnel(true)
 }
 
 func installProxy() error {
@@ -167,7 +137,7 @@ func uninstallCmd() *cobra.Command {
 		Use:   "uninstall",
 		Short: "Stop everything homebase runs on this Mac (settings are kept)",
 		Long: `Stops and removes every launch agent homebase created on this Mac: all dev
-servers, the proxy and the tunnel. Settings and homebase.toml files stay, so
+servers and the proxy. Settings and homebase.toml files stay, so
 ` + "`homebase init`" + ` and ` + "`homebase`" + ` in each project bring everything back. Apps deployed
 to your server keep running. Run this before ` + "`brew uninstall homebase`" + `.`,
 		Args: cobra.NoArgs,
@@ -192,7 +162,7 @@ to your server keep running. Run this before ` + "`brew uninstall homebase`" + `
 			}
 			emit(map[string]any{"stopped": len(cfg.Servers)}, func(u *UI) {
 				u.Off("homebase stopped everything on this Mac")
-				u.Para("Removed the launch agents of %d servers, the proxy and the tunnel. Your settings in %s "+
+				u.Para("Removed the launch agents of %d servers and the proxy. Your settings in %s "+
 					"and the projects' homebase.toml files are kept.", len(cfg.Servers), short(filepath.Dir(config.Path())))
 				u.Hint("Bring it back with", "homebase init")
 			})

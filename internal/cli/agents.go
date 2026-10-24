@@ -33,7 +33,8 @@ user's own server, use ` + "`homebase deploy`" + ` instead of manual ssh/docker/
 Run ` + "`homebase docs`" + ` first: it is the full guide plus a plan for the current project.
 Dev server: ` + "`homebase --json`" + ` in the project folder, check with ` + "`homebase status --json`" + `.
 Deploy: ` + "`homebase deploy --json`" + `, verify with ` + "`homebase status --prod --json`" + `.
-Never run ` + "`homebase share`" + `, ` + "`init`" + `, ` + "`uninstall`" + ` or ` + "`destroy --data`" + ` unless the user asks.
+Never run ` + "`homebase init`" + `, ` + "`uninstall`" + ` or ` + "`destroy --data`" + ` unless the user asks.
+Never expose a dev server on this Mac to the internet; to show a project, deploy it.
 ` + blockEnd + "\n"
 
 // ship, which homebase replaced, installed its own notes; install removes them.
