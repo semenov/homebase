@@ -32,8 +32,9 @@ func cmdDeploy(args []string) (any, error) {
 	health := fs.String("health", "", "")
 	releaseCmd := fs.String("release-cmd", "", "command run in the new image before traffic switches")
 	memory := fs.String("memory", "", `memory limit like "256m"; "none" removes it`)
-	var volumes stringList
+	var volumes, aliases stringList
 	fs.Var(&volumes, "volume", "container path backed by a persistent volume (repeatable)")
+	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
 	ip := fs.String("ip", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
 	if err := parse(fs, args); err != nil {
@@ -61,18 +62,32 @@ func cmdDeploy(args []string) (any, error) {
 	a, err := loadApp(*name)
 	var pe *proto.Error
 	if errors.As(err, &pe) && pe.Code == proto.CodeNotFound {
+		if owner := dataOwner(*name); owner != "" {
+			return nil, renamedError(*name, owner)
+		}
 		a, err = &proto.App{Name: *name, HealthPath: "/"}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	if *domain != "" {
-		a.Domain = strings.ToLower(*domain)
+		a.Domain = normDomain(*domain)
+		if err := checkDomain(a.Domain); err != nil {
+			return nil, err
+		}
 	}
 	if a.Domain == "" {
 		if a.Domain, err = defaultDomain(cfg, a.Name); err != nil {
 			return nil, err
 		}
+	}
+	// a domain that was an alias and is now the main one stays only once
+	a.Aliases = slices.DeleteFunc(a.Aliases, func(d string) bool { return d == a.Domain })
+	if _, err := addAliases(a, aliases); err != nil {
+		return nil, err
+	}
+	if err := checkDomainsFree(a); err != nil {
+		return nil, err
 	}
 	if *health != "" {
 		a.HealthPath = *health
@@ -190,7 +205,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		combined("docker", "rm", old.Container)
 	}
 	pruneImages(a)
-	return &proto.DeployResult{App: a.Name, URL: a.URL, Domain: a.Domain, TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its
@@ -198,7 +213,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 func containerEnv(a *proto.App, envFile string, containerPort int) []string {
 	args := []string{"--network", shipNetwork, "--env-file", envFile, "-e", "PORT=" + strconv.Itoa(containerPort)}
 	for _, v := range a.Volumes {
-		args = append(args, "-v", volumeName(a.Name, v)+":"+v)
+		args = append(args, "-v", volumeName(volumePrefix(a), v)+":"+v)
 	}
 	if len(a.Volumes) > 0 {
 		args = append(args, "-e", "DATA_DIR="+a.Volumes[0])
@@ -209,6 +224,7 @@ func containerEnv(a *proto.App, envFile string, containerPort int) []string {
 var volumeSlugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 // volumeName maps a container path to a docker volume: /data → ship-<app>-data.
+// app is volumePrefix(a): a renamed app keeps the volumes of its old name.
 func volumeName(app, p string) string {
 	return "ship-" + app + "-" + strings.Trim(volumeSlugRe.ReplaceAllString(strings.ToLower(p), "-"), "-")
 }

@@ -98,7 +98,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), rollbackCmd(), dbCmd(), destroyCmd(), ejectCmd(), serverCmd(),
+		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), destroyCmd(), ejectCmd(), serverCmd(),
 		agentsCmd(), docsCmd(), version, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -164,6 +164,8 @@ func helpText() string {
 	rows(18,
 		cmdDoc{"deploy [dir]", "build and release the project (zero downtime)"},
 		cmdDoc{"rollback", "back to the previous release"},
+		cmdDoc{"rename NEW", "rename the app, keeping its data and old domain"},
+		cmdDoc{"alias", "its other domains: add, rm (not redirects)"},
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},
 		cmdDoc{"destroy", "remove the app; its data is kept unless --data"},
 		cmdDoc{"eject", "write the generated Dockerfile into the project"},
@@ -259,6 +261,9 @@ func docsCmd() *cobra.Command {
 			if d.Domain != "" {
 				line("domain", "%s", d.Domain)
 			}
+			if len(d.Aliases) > 0 {
+				line("aliases", "%s (served too; `homebase alias rm` removes one)", strings.Join(d.Aliases, ", "))
+			}
 			if len(d.Volumes) > 0 {
 				line("persistent", "%s (DATA_DIR=%s)", strings.Join(d.Volumes, ", "), d.Volumes[0])
 			} else {
@@ -296,6 +301,7 @@ type deployPlan struct {
 	Context  *ContextInfo `json:"image,omitempty"`
 	Problem  string       `json:"problem,omitempty"`
 	Domain   string       `json:"domain,omitempty"`
+	Aliases  []string     `json:"aliases,omitempty"`
 	Volumes  []string     `json:"volumes,omitempty"`
 	Release  string       `json:"release,omitempty"`
 	Next     string       `json:"next"`
@@ -336,7 +342,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 	}
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
-	p.Domain, p.Volumes, p.Release = d.Domain, d.Volumes, d.Release
+	p.Domain, p.Aliases, p.Volumes, p.Release = d.Domain, d.Aliases, d.Volumes, d.Release
 	plan, err := detect.Build(dir, d.Dockerfile, d.Start)
 	if err != nil {
 		var e *Error

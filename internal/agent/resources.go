@@ -91,7 +91,7 @@ func dirBytes(path string) int64 {
 func volumeBytes(a *proto.App) int64 {
 	var total int64
 	for _, v := range a.Volumes {
-		total += dirBytes("/var/lib/docker/volumes/" + volumeName(a.Name, v) + "/_data")
+		total += dirBytes("/var/lib/docker/volumes/" + volumeName(volumePrefix(a), v) + "/_data")
 	}
 	return total
 }

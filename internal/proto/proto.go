@@ -90,17 +90,21 @@ type Release struct {
 }
 
 type App struct {
-	Name       string    `json:"name"`
-	Domain     string    `json:"domain"`
-	URL        string    `json:"url"`
-	TLS        bool      `json:"tls"`
-	HealthPath string    `json:"health_path"`
-	Volumes    []string  `json:"volumes,omitempty"` // container paths backed by persistent volumes
-	Memory     string    `json:"memory,omitempty"`  // docker memory limit, e.g. "256m"; empty = none
-	Current    *Release  `json:"current,omitempty"`
-	Previous   *Release  `json:"previous,omitempty"`
-	CertByShip bool      `json:"cert_by_ship,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Name       string   `json:"name"`
+	Domain     string   `json:"domain"`
+	Aliases    []string `json:"aliases,omitempty"` // more domains served by the same container
+	URL        string   `json:"url"`
+	TLS        bool     `json:"tls"`
+	HealthPath string   `json:"health_path"`
+	Volumes    []string `json:"volumes,omitempty"` // container paths backed by persistent volumes
+	Memory     string   `json:"memory,omitempty"`  // docker memory limit, e.g. "256m"; empty = none
+	// VolumePrefix is the name the app's volumes were created under, set when
+	// the app was renamed: docker volumes cannot be renamed, so they keep it.
+	VolumePrefix string    `json:"volume_prefix,omitempty"`
+	Current      *Release  `json:"current,omitempty"`
+	Previous     *Release  `json:"previous,omitempty"`
+	CertByShip   bool      `json:"cert_by_ship,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Database is an app's database in the server's shared Postgres.
@@ -142,9 +146,23 @@ type DeployResult struct {
 	App      string   `json:"app"`
 	URL      string   `json:"url"`
 	Domain   string   `json:"domain"`
+	Aliases  []string `json:"aliases,omitempty"`
 	TLS      bool     `json:"tls"`
 	Release  Release  `json:"release"`
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// RenameResult is what `shipd rename` returns.
+type RenameResult struct {
+	App         string   `json:"app"`
+	RenamedFrom string   `json:"renamed_from"`
+	Domain      string   `json:"domain"`
+	Aliases     []string `json:"aliases,omitempty"`
+	URL         string   `json:"url,omitempty"`
+	TLS         bool     `json:"tls"`
+	Volumes     []string `json:"volumes,omitempty"`  // docker volumes, which keep their names
+	Database    string   `json:"database,omitempty"` // the Postgres database, which keeps its name
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 type ServerInfo struct {

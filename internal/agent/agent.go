@@ -76,6 +76,10 @@ func Main(args []string) int {
 		data, err = cmdDB(rest)
 	case "destroy":
 		data, err = cmdDestroy(rest)
+	case "alias":
+		data, err = cmdAlias(rest)
+	case "rename":
+		data, err = cmdRename(rest)
 	case "tunnel", "share":
 		err = proto.Errf(proto.CodeUsage, "update homebase on that Mac (brew upgrade homebase)",
 			"sharing dev servers from Macs was removed: they run as their user and must not be reachable from the internet")

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -51,7 +53,7 @@ server {
 {{- range .HTTPListen}}
     listen {{.}};
 {{- end}}
-    server_name {{.Domain}};
+    server_name {{.Names}};
 
     location /.well-known/acme-challenge/ {
         root {{.Webroot}};
@@ -71,7 +73,7 @@ server {
 {{- range .SSLListen}}
     listen {{.}};
 {{- end}}
-    server_name {{.Domain}};
+    server_name {{.Names}};
 
     ssl_certificate {{.Fullchain}};
     ssl_certificate_key {{.Key}};
@@ -83,11 +85,13 @@ server {
 {{- end}}
 `))
 
-func renderSite(cfg *serverConfig, app, domain string, port int, tls bool) []byte {
-	full, key := certPaths(domain)
+// renderSite is the app's server blocks for its domain and aliases. With
+// tls they use one certificate, named after the domain.
+func renderSite(cfg *serverConfig, a *proto.App, port int, tls bool) []byte {
+	full, key := certPaths(a.Domain)
 	var b bytes.Buffer
 	siteTmpl.Execute(&b, map[string]any{
-		"App": app, "Domain": domain, "Port": port, "TLS": tls,
+		"App": a.Name, "Names": strings.Join(siteNames(a), " "), "Port": port, "TLS": tls,
 		"HTTPListen": cfg.HTTPListen, "SSLListen": cfg.SSLListen, "SSLOptions": cfg.SSLOptions,
 		"Webroot": acmeWebroot, "Fullchain": full, "Key": key,
 	})
@@ -136,32 +140,46 @@ func reloadNginx() error {
 	return nil
 }
 
-// nginxRoute points the app's domain at hostPort, obtaining a certificate with
-// certbot if needed. TLS problems are warnings, not failures: the app stays
-// reachable over http.
+// nginxRoute points the app's domain and aliases at hostPort, obtaining a
+// certificate for them with certbot if needed. TLS problems are warnings, not
+// failures: the app stays reachable over http.
 func nginxRoute(cfg *serverConfig, a *proto.App, hostPort int) ([]string, error) {
 	path := siteConfPath(cfg, a.Name)
+	names := siteNames(a)
 	var warnings []string
-	a.TLS = haveCert(a.Domain)
+	a.TLS = certCovers(a.Domain, names)
 	if !a.TLS {
-		progress("Configuring nginx for http://%s", a.Domain)
-		if err := applyNginx(path, renderSite(cfg, a.Name, a.Domain, hostPort, false)); err != nil {
+		// every name must be served before certbot's http challenge; with a
+		// certificate that lacks a new alias, keep https for the others
+		had := haveCert(a.Domain)
+		progress("Configuring nginx for %s://%s", map[bool]string{true: "https", false: "http"}[had], strings.Join(names, ", "))
+		if err := applyNginx(path, renderSite(cfg, a, hostPort, had)); err != nil {
 			return nil, err
 		}
-		if ok, why := dnsPointsHere(a.Domain, cfg.PublicIP); !ok {
-			warnings = append(warnings, fmt.Sprintf("no TLS: %s; add an A record %s → %s and redeploy", why, a.Domain, cfg.PublicIP))
-		} else {
-			progress("Requesting TLS certificate for %s", a.Domain)
-			if err := obtainCert(a.Domain); err != nil {
+		var reachable []string
+		for _, d := range names {
+			if ok, why := dnsPointsHere(d, cfg.PublicIP); ok {
+				reachable = append(reachable, d)
+			} else {
+				warnings = append(warnings, fmt.Sprintf("no TLS for %s: %s; add an A record %s → %s and redeploy", d, why, d, cfg.PublicIP))
+			}
+		}
+		if len(reachable) > 0 && reachable[0] == a.Domain {
+			progress("Requesting TLS certificate for %s", strings.Join(reachable, ", "))
+			if err := obtainCert(a.Domain, reachable); err != nil {
 				warnings = append(warnings, "no TLS: certbot failed: "+err.Error())
 			} else {
 				a.TLS, a.CertByShip = true, true
 			}
 		}
+		if !a.TLS && had {
+			a.TLS = true
+			warnings = append(warnings, "the certificate of "+a.Domain+" does not cover all aliases")
+		}
 	}
 	if a.TLS {
-		progress("Configuring nginx for https://%s", a.Domain)
-		if err := applyNginx(path, renderSite(cfg, a.Name, a.Domain, hostPort, true)); err != nil {
+		progress("Configuring nginx for https://%s", strings.Join(names, ", "))
+		if err := applyNginx(path, renderSite(cfg, a, hostPort, true)); err != nil {
 			return nil, err
 		}
 	}
@@ -170,6 +188,53 @@ func nginxRoute(cfg *serverConfig, a *proto.App, hostPort int) ([]string, error)
 		a.URL = "https://" + a.Domain
 	}
 	return warnings, nil
+}
+
+// nginxRename moves the app's server blocks from the old name's file to n's.
+// The new domain needs a certificate first, so unlike with Caddy, https on
+// the old domain can pause while certbot runs.
+func nginxRename(cfg *serverConfig, oldName string, n *proto.App) ([]string, error) {
+	oldPath := siteConfPath(cfg, oldName)
+	oldContent, oldErr := os.ReadFile(oldPath)
+	if oldErr == nil {
+		if err := os.Remove(oldPath); err != nil {
+			return nil, err
+		}
+	}
+	n.CertByShip = false
+	warnings, err := nginxRoute(cfg, n, n.Current.HostPort)
+	if err != nil && oldErr == nil {
+		os.Remove(siteConfPath(cfg, n.Name))
+		writeFileAtomic(oldPath, oldContent, 0o644)
+		reloadNginx()
+	}
+	return warnings, err
+}
+
+// certCovers reports whether the certificate named domain is valid for every name.
+func certCovers(domain string, names []string) bool {
+	if !haveCert(domain) {
+		return false
+	}
+	full, _ := certPaths(domain)
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if c.VerifyHostname(n) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func dnsPointsHere(domain, ip string) (bool, string) {
@@ -186,13 +251,17 @@ func dnsPointsHere(domain, ip string) (bool, string) {
 	return true, ""
 }
 
-func obtainCert(domain string) error {
+// obtainCert gets one certificate, named after domain, for names.
+func obtainCert(domain string, names []string) error {
 	if err := os.MkdirAll(acmeWebroot, 0o755); err != nil {
 		return err
 	}
-	args := []string{"certonly", "--webroot", "-w", acmeWebroot, "-d", domain,
-		"--non-interactive", "--agree-tos", "--keep-until-expiring",
-		"--deploy-hook", "systemctl reload nginx"}
+	args := []string{"certonly", "--webroot", "-w", acmeWebroot, "--cert-name", domain}
+	for _, n := range names {
+		args = append(args, "-d", n)
+	}
+	args = append(args, "--non-interactive", "--agree-tos", "--keep-until-expiring", "--expand",
+		"--deploy-hook", "systemctl reload nginx")
 	if entries, _ := os.ReadDir("/etc/letsencrypt/accounts"); len(entries) == 0 {
 		args = append(args, "--register-unsafely-without-email")
 	}

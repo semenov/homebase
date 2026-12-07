@@ -120,6 +120,37 @@ Migrations: `release = "npm run migrate"` under [deploy]. It runs once in the ne
 the app's env and volumes, before traffic switches; if it fails (`release_command_failed`),
 the old release keeps serving. It does not run on rollback or restart.
 
+## More domains, and renaming an app
+
+An app can be served on more domains than its own: aliases. They are names in the same
+proxy site, so they reach the same container, HTTP and WebSockets alike; they are not
+redirects (WebSocket and API clients don't follow those). Each gets its own HTTPS
+certificate, or the server's wildcard one if it covers the name. Their DNS must point at
+the server (a *.domain record covers <anything>.domain).
+
+    homebase alias                  list
+    homebase alias add api.example.com
+    homebase alias rm api.example.com
+
+`alias add`/`rm` apply at once with a proxy reload (the app is not restarted) and update
+`aliases` under [deploy] in homebase.toml. Deploys add the aliases listed there but never
+remove one: removing a line from the file does nothing on the server, only `alias rm` does,
+so clients on an alias don't break by accident. A domain belongs to one app at a time.
+
+    homebase rename NEW-NAME [--domain D] [--no-alias]    (-a OLD for another app)
+
+renames the deployed app and keeps everything: volumes, env, database, release history
+(rollback works across the rename) and the running container, which is renamed in place,
+not restarted, so open connections and WebSockets stay up. Its domain becomes
+NEW-NAME.<server domain> (or --domain) and the old domain stays as an alias unless
+--no-alias. It updates `name` (or [deploy] name) in homebase.toml, and renames the dev
+server on this Mac if it has the old name. Docker volumes and the Postgres database keep
+their old names (ship-<old>-data, database <old>), which status shows as volume_prefix; no
+new app can be deployed under the old name while they do (error `config`), so a stale
+checkout that still says the old name fails instead of starting an empty app. Run it in
+the project folder so homebase.toml is updated, commit the file, and switch clients to the
+new domain before `homebase alias rm <old domain>`.
+
 ## Showing a project to others
 
 There is no way to publish a dev server from this Mac: it runs as the user, with their files
@@ -140,6 +171,7 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     [deploy]                              # all optional; the first deploy writes server
     server = "root@1.2.3.4"
     domain = "my-app.example.com"         # custom domain
+    aliases = ["old-name.example.com"]    # more domains for the same app (homebase alias)
     port = 3000                           # container port
     health = "/healthz"
     start = "node dist/server.js"         # start command in the image, without a Dockerfile
@@ -177,6 +209,8 @@ On your server:
     homebase restart --prod         restart the current release (zero downtime)
     homebase open --prod            open the deployed app
     homebase rollback               back to the previous release (zero downtime)
+    homebase rename NEW [--no-alias] rename the app, keeping data; old domain stays an alias
+    homebase alias [add|rm D]       the app's other domains (not redirects)
     homebase env --prod [--reveal]  env vars, stored on the server (0600); secrets go here
     homebase env set K=V --prod     set and restart (--no-restart to skip)
     homebase env unset K --prod
@@ -222,11 +256,14 @@ env, log. `status` adds `prod` (the
 deployed app, as `status --prod` returns it) or `prod_error` when the project has a [deploy]
 table. `homebase ls` returns {"servers": [...], "machine": {...}, "deployed": {...}}.
 
-Deploy result: url, tls, release.id, warnings[] (e.g. the certificate is not issued yet
-because DNS does not point at the server), context (what went into the image).
-`status --prod`: url, state, healthy, restarts, oom_kills (> 0: raise `memory`), current and
-previous release, database, volumes, resources (cpu_percent, mem_bytes, mem_limit_bytes,
-volume_bytes, database_bytes).
+Deploy result: url, aliases, tls, release.id, warnings[] (e.g. the certificate is not issued
+yet because DNS does not point at the server), context (what went into the image).
+`status --prod`: url, domain, aliases, state, healthy, restarts, oom_kills (> 0: raise
+`memory`), current and previous release, database, volumes, volume_prefix (set after a
+rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, database_bytes).
+`server --json` lists the same per app. `rename`: app, renamed_from, domain, aliases, url,
+volumes (docker names), database, project_file (homebase.toml if updated), dev_server.
+`alias`: app, domain, aliases, changed.
 
 ## Errors
 
@@ -267,6 +304,9 @@ volume_bytes, database_bytes).
   (ngrok, cloudflared, port forwarding); deploy it instead.
 - `homebase destroy` requires --yes and keeps data; only add --data when the user explicitly
   asks to delete the app's data.
+- To rename a deployed app, use `homebase rename`, never a new `name` in homebase.toml (that
+  deploys a new, empty app). Only run `homebase alias rm` when the user confirms no client
+  uses that domain any more.
 - Leave dev servers running when you are done unless the user wants them stopped.
 
 ## Files
@@ -278,4 +318,5 @@ volume_bytes, database_bytes).
 
 On the server: /usr/local/bin/shipd (homebase's helper, installed and updated
 automatically), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/,
-containers ship-<app>-<release> on 127.0.0.1:20000-29999, volumes ship-<app>-*.
+containers ship-<app>-<release> on 127.0.0.1:20000-29999, volumes ship-<app>-* (a renamed
+app keeps the ones of its old name).

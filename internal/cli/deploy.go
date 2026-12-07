@@ -145,6 +145,9 @@ func runDeploy(arg string, o deployOpts) error {
 	for _, v := range append(d.Volumes, o.volumes...) {
 		args = append(args, "--volume", v)
 	}
+	for _, v := range d.Aliases {
+		args = append(args, "--alias", v)
+	}
 	if v := firstNonEmpty(o.release, d.Release); v != "" {
 		args = append(args, "--release-cmd", v)
 	}
@@ -182,6 +185,12 @@ func runDeploy(arg string, o deployOpts) error {
 	}
 
 	res.Warnings = append(ctxInfo.Warnings, res.Warnings...)
+	// aliases are only removed explicitly: clients on them would break
+	for _, a := range res.Aliases {
+		if !contains(d.Aliases, a) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s is still an alias on the server but not in %s; keep it there with `homebase alias add %s`, or remove it with `homebase alias rm %s`", a, config.ProjectFile, a, a))
+		}
+	}
 	out := struct {
 		proto.DeployResult
 		Context *ContextInfo `json:"context"`
@@ -189,6 +198,7 @@ func runDeploy(arg string, o deployOpts) error {
 	emit(out, func(u *UI) {
 		u.OK("%s is live", res.App)
 		u.KV("URL", res.URL)
+		aliasLines(u, res.Aliases)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		u.KV("Server", server)
 		if len(res.Warnings) > 0 {

@@ -151,6 +151,7 @@ func prodHeadline(u *UI, st *proto.AppStatus) {
 // prodLines prints the deployed app's details.
 func prodLines(u *UI, st *proto.AppStatus, server string) {
 	u.KV("URL", st.URL)
+	aliasLines(u, st.Aliases)
 	if c := st.Current; c != nil {
 		u.KV("Release", c.ID+u.p.dim(" · deployed "+ago(c.DeployedAt)+" ago"))
 	}
@@ -181,6 +182,13 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 	if st.Restarts > 0 {
 		u.gap()
 		u.Bullet(u.p.amber("!"), fmt.Sprintf("The container restarted %d times.", st.Restarts))
+	}
+}
+
+// aliasLines shows an app's other domains.
+func aliasLines(u *UI, aliases []string) {
+	for _, a := range aliases {
+		u.KV("Alias", "https://"+a+u.p.dim(" (same app)"))
 	}
 }
 
@@ -222,6 +230,7 @@ func prodRelease(agentCmd, verb string, timeout time.Duration) error {
 	emit(res, func(u *UI) {
 		u.OK("%s %s on prod", res.App, verb)
 		u.KV("URL", res.URL)
+		aliasLines(u, res.Aliases)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		u.KV("Server", r.Target)
 	})
@@ -710,5 +719,8 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		}
 		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s", mark, a.Name, strings.Repeat(" ", nameW-len(a.Name)),
 			u.p.blue(a.URL), strings.Repeat(" ", urlW-len(a.URL)), u.p.dim(strings.TrimPrefix(detail, " · "))))
+		for _, al := range a.Aliases {
+			u.Line(fmt.Sprintf("      %s  %s", strings.Repeat(" ", nameW), u.p.dim("alias https://"+al)))
+		}
 	}
 }

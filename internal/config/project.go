@@ -38,9 +38,10 @@ type Deploy struct {
 	Name       string   `toml:"name,omitempty"`   // app name on the server, if not the project's name
 	Server     string   `toml:"server,omitempty"` // ssh target, user@host
 	Domain     string   `toml:"domain,omitempty"`
-	Port       int      `toml:"port,omitzero"`    // port the app listens on in the container
-	Health     string   `toml:"health,omitempty"` // must answer non-5xx before traffic switches
-	Start      string   `toml:"start,omitempty"`  // start command when there is no Dockerfile
+	Aliases    []string `toml:"aliases,omitempty"` // more domains served by the same app; `homebase alias rm` removes one
+	Port       int      `toml:"port,omitzero"`     // port the app listens on in the container
+	Health     string   `toml:"health,omitempty"`  // must answer non-5xx before traffic switches
+	Start      string   `toml:"start,omitempty"`   // start command when there is no Dockerfile
 	Dockerfile string   `toml:"dockerfile,omitempty"`
 	Build      string   `toml:"build,omitempty"`   // "local" (default) or "remote"
 	Volumes    []string `toml:"volumes,omitempty"` // container paths that persist across deploys
@@ -49,7 +50,7 @@ type Deploy struct {
 }
 
 func (d *Deploy) empty() bool {
-	return d.Name == "" && d.Server == "" && d.Domain == "" && d.Port == 0 && d.Health == "" && d.Start == "" &&
+	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
 		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == ""
 }
 

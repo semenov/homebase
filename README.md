@@ -138,6 +138,27 @@ The container is replaced on every deploy, so keep data in one of two places:
 Migrations: `release = "npm run migrate"` under `[deploy]` runs in the new image before traffic
 switches; if it fails, the old release keeps serving.
 
+### More domains, and renaming
+
+```sh
+homebase alias add api.example.com      # serve the app on another domain too
+homebase alias rm api.example.com
+homebase rename new-name                # new-name.example.com; the old domain stays an alias
+```
+
+An alias is another name in the app's proxy site, with its own certificate (or the wildcard one),
+reaching the same container. It is not a redirect, so WebSocket and API clients keep working on
+it. Aliases are listed under `aliases` in `[deploy]`; deploys add them, but only
+`homebase alias rm` removes one, so clients never lose a domain by accident.
+
+`homebase rename` keeps everything: volumes, env, the database, release history and rollback,
+and the running container, which is renamed in place rather than restarted, so open connections
+stay up. It updates `name` in homebase.toml (and the dev server's name on this Mac).
+`--no-alias` drops the old domain right away. Docker volumes and the database can't be renamed
+while in use, so they keep their old names (`ship-<old>-data`), and no new app can take the old
+name while they do. Changing `name` in homebase.toml by hand instead would deploy a new, empty
+app.
+
 ### What gets built
 
 | Project | Image |
@@ -178,6 +199,7 @@ API_URL = "http://api.localhost"   # dev server environment; committed, so no se
 [deploy]
 server = "root@203.0.113.10"
 domain = "app.example.com"         # a custom domain instead of my-app.example.com
+aliases = ["old.example.com"]      # more domains for the same app (`homebase alias`)
 port = 3000                        # the port the app listens on in the container
 health = "/healthz"                # must answer before traffic switches (default /)
 volumes = ["/data"]                # persistent paths
@@ -261,6 +283,8 @@ For scripts and agents, every command takes `--json`:
 | `homebase uninstall` | Stop everything homebase runs on this Mac (do this before `brew uninstall`). Settings are kept |
 | `homebase deploy [dir]` | Build and release (`--domain`, `--port`, `--volume`, `--memory`, `--release`, `--remote-build`) |
 | `homebase rollback` | Back to the previous release |
+| `homebase rename NEW [--no-alias] [--domain D]` | Rename the app, keeping its data, releases and running container; the old domain stays an alias |
+| `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container (not redirects) |
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |
@@ -303,7 +327,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase |
 | `/var/lib/ship/` | app state, env vars (mode 0600), database backups |
 | `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile` |
-| Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*`, `ship-postgres` |
+| Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
 
 Every deploy reloads Caddy. The routes homebase writes set `stream_close_delay`, so a reload
 doesn't cut the WebSockets of other apps (Caddy 2.7 and newer).

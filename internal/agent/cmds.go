@@ -306,8 +306,15 @@ func cmdDestroy(args []string) (any, error) {
 	}
 	defer unlock()
 	progress("Removing containers")
-	if ids, _ := output("docker", "ps", "-aq", "--filter", "label=ship.app="+a.Name); strings.TrimSpace(ids) != "" {
-		combined("docker", append([]string{"rm", "-f"}, strings.Fields(ids)...)...)
+	ids, _ := output("docker", "ps", "-aq", "--filter", "label=ship.app="+a.Name)
+	rm := strings.Fields(ids)
+	if a.Current != nil {
+		if _, err := inspectContainer(a.Current.Container); err == nil {
+			rm = append(rm, a.Current.Container) // labeled with the old name if the app was renamed
+		}
+	}
+	if len(rm) > 0 {
+		combined("docker", append([]string{"rm", "-f"}, rm...)...)
 	}
 	if cfg, err := readServerConfig(); err == nil {
 		progress("Removing %s route", cfg.proxy())
@@ -324,7 +331,7 @@ func cmdDestroy(args []string) (any, error) {
 	db, _ := loadDB(a.Name)
 	var volumes []string
 	for _, v := range a.Volumes {
-		volumes = append(volumes, volumeName(a.Name, v))
+		volumes = append(volumes, volumeName(volumePrefix(a), v))
 	}
 	if !*data {
 		// keep the app record (without releases), env, database and volumes so a

@@ -27,9 +27,12 @@ func caddyConfPath(app string) string {
 	return filepath.Join(caddyShipDir, app+".caddy")
 }
 
-func renderCaddySite(app, domain string, port int) []byte {
+// renderCaddySite is the app's site: one block for its domain and aliases,
+// so Caddy gets a certificate for each name (or uses a wildcard one that
+// covers it) and every name reaches the same container.
+func renderCaddySite(a *proto.App, port int) []byte {
 	return []byte(fmt.Sprintf("# managed by homebase: app %s (do not edit, rewritten on every deploy)\n%s {\n%s}\n",
-		app, domain, reverseProxy(port)))
+		a.Name, strings.Join(siteNames(a), ", "), reverseProxy(port)))
 }
 
 // streamCloseDelay keeps WebSockets and other streams open across a config
@@ -74,7 +77,7 @@ func refreshSites(skip string) map[string][]byte {
 	apps, _ := listApps()
 	for _, a := range apps {
 		if a.Current != nil && a.Domain != "" {
-			want[caddyConfPath(a.Name)] = renderCaddySite(a.Name, a.Domain, a.Current.HostPort)
+			want[caddyConfPath(a.Name)] = renderCaddySite(a, a.Current.HostPort)
 		}
 	}
 	prev := map[string][]byte{}
@@ -192,24 +195,71 @@ func caddyRoute(cfg *serverConfig, a *proto.App, hostPort int) ([]string, error)
 	if err := ensureCaddyfile(); err != nil {
 		return nil, err
 	}
-	progress("Routing https://%s → 127.0.0.1:%d", a.Domain, hostPort)
-	if err := applySites(caddyConfPath(a.Name), renderCaddySite(a.Name, a.Domain, hostPort)); err != nil {
+	progress("Routing https://%s → 127.0.0.1:%d", strings.Join(siteNames(a), ", https://"), hostPort)
+	if err := applySites(caddyConfPath(a.Name), renderCaddySite(a, hostPort)); err != nil {
 		return nil, err
 	}
+	return caddyTLS(cfg, a), nil
+}
+
+// caddyRename moves the app's site from the old name's file to n's in one
+// reload: two files claiming the same domain would be rejected.
+func caddyRename(cfg *serverConfig, oldName string, n *proto.App) ([]string, error) {
+	if err := ensureCaddyfile(); err != nil {
+		return nil, err
+	}
+	oldPath, newPath := caddyConfPath(oldName), caddyConfPath(n.Name)
+	oldContent, oldErr := os.ReadFile(oldPath)
+	if oldErr == nil {
+		if err := os.Remove(oldPath); err != nil {
+			return nil, err
+		}
+	}
+	prev := refreshSites(newPath) // the old app's file is gone, so it is skipped
+	cur, curErr := os.ReadFile(newPath)
+	err := writeFileAtomic(newPath, renderCaddySite(n, n.Current.HostPort), 0o644)
+	if err == nil {
+		err = reloadCaddy()
+	}
+	if err != nil {
+		restore(prev)
+		if curErr == nil {
+			writeFileAtomic(newPath, cur, 0o644)
+		} else {
+			os.Remove(newPath)
+		}
+		if oldErr == nil {
+			writeFileAtomic(oldPath, oldContent, 0o644)
+		}
+		return nil, err
+	}
+	return caddyTLS(cfg, n), nil
+}
+
+// caddyTLS sets a.URL and a.TLS, waiting up to a minute for certificates
+// that are new. Names without one yet become warnings.
+func caddyTLS(cfg *serverConfig, a *proto.App) []string {
 	a.URL = "https://" + a.Domain
 	var warnings []string
-	if a.TLS = haveValidTLS(a.Domain, 2*time.Second); !a.TLS {
-		progress("Waiting for the TLS certificate")
-		a.TLS = waitTLS(a.Domain, 60*time.Second)
-	}
-	if !a.TLS {
-		w := "TLS certificate is not ready yet; Caddy keeps retrying in the background"
-		if ok, why := dnsPointsHere(a.Domain, cfg.PublicIP); !ok {
-			w += fmt.Sprintf(" (%s; add an A record %s → %s)", why, a.Domain, cfg.PublicIP)
+	deadline := time.Now().Add(60 * time.Second)
+	for i, d := range siteNames(a) {
+		ok := haveValidTLS(d, 2*time.Second)
+		if !ok {
+			progress("Waiting for the TLS certificate of %s", d)
+			ok = waitTLS(d, time.Until(deadline))
 		}
-		warnings = append(warnings, w)
+		if i == 0 {
+			a.TLS = ok
+		}
+		if !ok {
+			w := "TLS certificate for " + d + " is not ready yet; Caddy keeps retrying in the background"
+			if ok, why := dnsPointsHere(d, cfg.PublicIP); !ok {
+				w += fmt.Sprintf(" (%s; add an A record %s → %s)", why, d, cfg.PublicIP)
+			}
+			warnings = append(warnings, w)
+		}
 	}
-	return warnings, nil
+	return warnings
 }
 
 func waitTLS(domain string, timeout time.Duration) bool {

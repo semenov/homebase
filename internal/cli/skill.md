@@ -50,5 +50,7 @@ Rules:
   it runs as the user. To show a project to others, deploy it.
 - `homebase destroy --yes` removes the deployed app but keeps its data; add `--data` only when
   the user explicitly asks to delete it.
+- Renaming a deployed app: `homebase rename NEW --json` (keeps data; the old domain stays an
+  alias). Never just change `name` in homebase.toml: that deploys a new, empty app.
 
 Run `homebase docs` for the full reference (detection, homebase.toml, error codes).
