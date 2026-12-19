@@ -138,6 +138,43 @@ The container is replaced on every deploy, so keep data in one of two places:
 Migrations: `release = "npm run migrate"` under `[deploy]` runs in the new image before traffic
 switches; if it fails, the old release keeps serving.
 
+### Files in volumes
+
+```sh
+homebase volume push films.db /data/films.db   # a file, or a folder's contents
+homebase volume ls /data
+homebase volume pull /data/films.db            # back to this machine
+```
+
+`push` works before the first deploy, for apps that can't start without their data. Transfers
+show progress, reconnect when the connection drops and continue where they stopped when you run
+the same command again, so a 20 GB file is fine. The app sees a file only once it is complete and
+its checksum matches. A SQLite database the app has open is replaced only with `--restart`, which
+stops the app for that moment.
+
+### Scheduled jobs
+
+```toml
+[[deploy.jobs]]
+name = "daily"
+schedule = "0 5 * * *"             # cron: minute hour day month weekday
+timezone = "Europe/Belgrade"       # default UTC
+command = "npm run daily"
+memory = "4g"                      # optional; the app's own limit doesn't apply to jobs
+timeout = "4h"                     # default 24h
+```
+
+`homebase deploy` puts the list into effect. Each run gets its own container with the current
+release's image and the app's env and volumes. A job never runs twice at once, and a deploy
+doesn't touch a running one. `homebase job` and `homebase status` show the last results and the
+next run; `homebase job run daily` runs it now, `homebase job logs daily` shows its output.
+
+### Private apps
+
+With `public = false` under `[deploy]` an app gets no domain and no proxy route. Other apps on the
+server reach it at `http://<name>:<port>`, e.g. `http://movie-database:8080`. The address stays the
+same across deploys and moves to a new release only once that is healthy.
+
 ### More domains, and renaming
 
 ```sh
@@ -205,6 +242,15 @@ health = "/healthz"                # must answer before traffic switches (defaul
 volumes = ["/data"]                # persistent paths
 release = "npm run migrate"        # runs before traffic switches
 memory = "256m"                    # memory limit
+public = false                     # no domain: only other apps on the server reach it
+
+[[deploy.jobs]]
+name = "daily"
+schedule = "0 5 * * *"             # cron: minute hour day month weekday
+timezone = "Europe/Belgrade"       # default UTC
+command = "npm run daily"        # see "Scheduled jobs"
+memory = "4g"
+timeout = "4h"                     # default 24h
 ```
 
 The dev server gets its port in `$PORT`; the deployed app listens on `0.0.0.0:$PORT`. Flags
@@ -286,6 +332,8 @@ For scripts and agents, every command takes `--json`:
 | `homebase rename NEW [--no-alias] [--domain D]` | Rename the app, keeping its data, releases and running container; the old domain stays an alias |
 | `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container (not redirects) |
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
+| `homebase volume ls\|push\|pull` | Files in the app's volumes; `push` works before the first deploy and resumes |
+| `homebase job [run\|logs\|stop NAME]` | Scheduled jobs: results and next runs, run one now, its output |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |
 | `homebase server add user@host` / `server` | Set up a server (`--install`, `--domain`, `--wildcard`) / see how it does |
@@ -328,6 +376,10 @@ homebase deploy ── docker build (linux/amd64|arm64)
 | `/var/lib/ship/` | app state, env vars (mode 0600), database backups |
 | `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
+
+Jobs are systemd timers (`ship-job-<app>.<job>`); their results and output are in
+`/var/lib/ship/apps/<app>/jobs/`. A private app has an internal Docker network,
+`ship-app-<app>`, that the other apps are in.
 
 Every deploy reloads Caddy. The routes homebase writes set `stream_close_delay`, so a reload
 doesn't cut the WebSockets of other apps (Caddy 2.7 and newer).

@@ -150,8 +150,8 @@ func prodHeadline(u *UI, st *proto.AppStatus) {
 
 // prodLines prints the deployed app's details.
 func prodLines(u *UI, st *proto.AppStatus, server string) {
-	u.KV("URL", st.URL)
-	aliasLines(u, st.Aliases)
+	u.KV("URL", st.URL+privateNote(u, st.Private))
+	aliasLines(u, st.URL, st.Aliases)
 	if c := st.Current; c != nil {
 		u.KV("Release", c.ID+u.p.dim(" · deployed "+ago(c.DeployedAt)+" ago"))
 	}
@@ -174,7 +174,14 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 	if st.Database != nil {
 		u.KV("Database", st.Database.Engine+" "+st.Database.Name+u.p.dim(" · DATABASE_URL, homebase db shell"))
 	}
+	jobLines(u, st.Jobs)
 	u.KV("Server", server)
+	for _, j := range st.Jobs {
+		if l := j.Last; l != nil && jobFailed(l.State) {
+			u.gap()
+			u.Bullet(u.p.amber("!"), fmt.Sprintf("The last run of job %s failed: %s. See homebase job logs %s.", j.Name, runText(l), j.Name))
+		}
+	}
 	if st.OOMKills > 0 {
 		u.gap()
 		u.Bullet(u.p.amber("!"), fmt.Sprintf("Killed %d times for running out of memory since this release; raise `memory` under [deploy] in homebase.toml.", st.OOMKills))
@@ -186,10 +193,26 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 }
 
 // aliasLines shows an app's other domains.
-func aliasLines(u *UI, aliases []string) {
+func aliasLines(u *UI, url string, aliases []string) {
 	for _, a := range aliases {
-		u.KV("Alias", "https://"+a+u.p.dim(" (same app)"))
+		u.KV("Alias", aliasURL(url, a)+u.p.dim(" (same app)"))
 	}
+}
+
+// aliasURL is the app's address with another host: a domain, or for a private
+// app (http://name:port) another name.
+func aliasURL(url, alias string) string {
+	if port := url[strings.LastIndex(url, ":")+1:]; strings.HasPrefix(url, "http://") && !strings.Contains(alias, ".") {
+		return "http://" + alias + ":" + port
+	}
+	return "https://" + alias
+}
+
+func privateNote(u *UI, private bool) string {
+	if private {
+		return u.p.dim(" (private: only for apps on this server)")
+	}
+	return ""
 }
 
 func cpuStr(p float64) string { return fmt.Sprintf("%.1f%%", p) }
@@ -229,8 +252,8 @@ func prodRelease(agentCmd, verb string, timeout time.Duration) error {
 	}
 	emit(res, func(u *UI) {
 		u.OK("%s %s on prod", res.App, verb)
-		u.KV("URL", res.URL)
-		aliasLines(u, res.Aliases)
+		u.KV("URL", res.URL+privateNote(u, res.Private))
+		aliasLines(u, res.URL, res.Aliases)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		u.KV("Server", r.Target)
 	})
@@ -714,13 +737,21 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		if a.OOMKills > 0 {
 			detail += fmt.Sprintf(" · out of memory ×%d", a.OOMKills)
 		}
+		for _, j := range a.Jobs {
+			if j.Last != nil && jobFailed(j.Last.State) {
+				detail += " · job " + j.Name + " failed"
+			}
+		}
+		if a.Private {
+			detail += " · private"
+		}
 		if a.Current != nil {
 			detail += " · " + ago(a.Current.DeployedAt) + " ago"
 		}
 		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s", mark, a.Name, strings.Repeat(" ", nameW-len(a.Name)),
 			u.p.blue(a.URL), strings.Repeat(" ", urlW-len(a.URL)), u.p.dim(strings.TrimPrefix(detail, " · "))))
 		for _, al := range a.Aliases {
-			u.Line(fmt.Sprintf("      %s  %s", strings.Repeat(" ", nameW), u.p.dim("alias https://"+al)))
+			u.Line(fmt.Sprintf("      %s  %s", strings.Repeat(" ", nameW), u.p.dim("alias "+aliasURL(a.URL, al))))
 		}
 	}
 }

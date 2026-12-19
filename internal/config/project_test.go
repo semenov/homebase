@@ -56,3 +56,33 @@ func TestEmptyDeployIsDropped(t *testing.T) {
 		t.Fatalf("homebase.toml:\n%s", b)
 	}
 }
+
+func TestJobsAndPublic(t *testing.T) {
+	dir := t.TempDir()
+	src := "name = \"films\"\n\n[deploy]\npublic = false\nvolumes = [\"/data\"]\n\n[[deploy.jobs]]\nname = \"daily\"\nschedule = \"0 5 * * *\"\n" +
+		"timezone = \"Europe/Belgrade\"\ncommand = \"filmdb daily\"\nmemory = \"4g\"\ntimeout = \"4h\"\n"
+	os.WriteFile(filepath.Join(dir, ProjectFile), []byte(src), 0o644)
+	for range 2 { // as written by hand, and as saved by homebase
+		p, err := LoadProject(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := p.Deploy
+		if d.Public == nil || *d.Public || len(d.Jobs) != 1 || d.Jobs[0].Command != "filmdb daily" || d.Jobs[0].Timezone != "Europe/Belgrade" ||
+			d.Jobs[0].Memory != "4g" || d.Jobs[0].Timeout != "4h" {
+			t.Fatalf("got %+v", d)
+		}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, ProjectFile), []byte("[deploy]\nserver = \"root@x\"\n"), 0o644)
+	p, _ := LoadProject(dir)
+	if p.Deploy.Public != nil {
+		t.Error("no `public` must stay undecided")
+	}
+	p.Save(dir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ProjectFile)); strings.Contains(string(b), "public") || strings.Contains(string(b), "jobs") {
+		t.Errorf("homebase.toml:\n%s", b)
+	}
+}

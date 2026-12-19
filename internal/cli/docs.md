@@ -120,6 +120,69 @@ Migrations: `release = "npm run migrate"` under [deploy]. It runs once in the ne
 the app's env and volumes, before traffic switches; if it fails (`release_command_failed`),
 the old release keeps serving. It does not run on rollback or restart.
 
+### Files in volumes
+
+    homebase volume ls [/data/...]              the volumes, or the files at a path
+    homebase volume push FILE /data/films.db    upload as that file (/data/ = into the folder)
+    homebase volume push FOLDER /data/x         upload the folder's contents into /data/x
+    homebase volume pull /data/... [LOCAL]      download a file or folder (--force replaces)
+
+Paths are the ones the app sees and must be inside a volume listed under [deploy]. push works
+before the first deploy: put `volumes = ["/data"]` in homebase.toml, push, then deploy. Files get
+the owner the image gives that folder, so an app that runs as a non-root user can write them.
+
+Transfers show progress on stderr, retry by themselves when the connection drops, and continue
+where they stopped when the same command runs again (unless the source changed). Files are
+checked by SHA-256 and appear under their name only when complete. Files that are already there
+(same size and time) are skipped; nothing is deleted. Replacing a file needs disk space for both.
+
+SQLite: push refuses a local database with changes still in its -wal file (the hint has the
+checkpoint command), and refuses to replace one the app has open (`confirmation_required`): run it
+again with --restart, which stops the app for the moment of the swap. The upload is not repeated.
+
+## Scheduled jobs
+
+    [[deploy.jobs]]
+    name = "daily"
+    schedule = "0 5 * * *"          # cron: minute hour day month weekday; or @daily, @hourly...
+    timezone = "Europe/Belgrade"    # default UTC
+    command = "filmdb daily"        # runs with sh -c, or directly if the image has no shell
+    memory = "4g"                   # optional; the app's own limit doesn't apply
+    timeout = "4h"                  # default 24h; then it is stopped
+
+A deploy makes the server's jobs match the file: new ones are scheduled, removed ones are gone.
+Each run gets its own container: the image of the release that is current when it starts, the
+app's env (secrets too) and volumes, and access to Postgres and private apps. One job never runs
+twice at once: a run that is due while the last one is going is skipped. (Two different jobs can
+overlap.) Deploys, restarts and rollbacks leave a running job alone. A run that was missed while
+the server was down starts once it is back.
+
+    homebase job                    schedule, next run, results of the last 10 runs
+    homebase job run NAME [--wait]  run it now; it doesn't depend on your connection. --wait waits
+                                    for the result and fails with `job_failed` if the job does
+    homebase job logs NAME [-n 100] [-f] [--run ID]    output of the running or last run
+    homebase job stop NAME
+
+`status --prod` shows each job's last result and next run. States of a run: running, ok, failed
+(exit_code), timeout, out_of_memory, stopped, interrupted (e.g. the server went down).
+
+## Private apps
+
+    [deploy]
+    public = false
+
+The app gets no domain and no proxy route. Other apps on the server, and their jobs, reach it
+at http://<name>:<port>, e.g. http://movie-database:8080, where port is the one the app listens
+on in its container. Deploy result and status have it as `url`, with `private: true`. The address
+is permanent: a deploy moves it to the new release once that is healthy, a failed deploy leaves
+it where it was. While the old release shuts down its address can still come up for a moment, so a
+client that tries a single address and never retries may see a refused connection; most HTTP
+clients try the next one. Apps deployed before the private one can reach it right away.
+
+Without a `public` line an app stays what it is (a new one is public), so deploying from an older
+checkout doesn't publish a private app. For a private app `aliases` are more such names, without
+dots; `homebase rename` keeps the old name as one. Both replace the container, like a restart.
+
 ## More domains, and renaming an app
 
 An app can be served on more domains than its own: aliases. They are names in the same
@@ -180,7 +243,13 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     volumes = ["/data"]                   # persistent paths
     release = "npm run migrate"           # runs before traffic switches
     memory = "256m"                       # removing it removes the limit
+    public = false                        # private: no domain, only other apps reach it
     name = "my-api"                       # app name on the server, if not `name`
+
+    [[deploy.jobs]]                       # scheduled jobs, see above; one table per job
+    name = "daily"
+    schedule = "0 5 * * *"
+    command = "npm run daily"
 
 An old ship.toml is read as [deploy] and moved into homebase.toml on the next save.
 
@@ -218,6 +287,8 @@ On your server:
     homebase db shell [-c "SQL"]    psql (interactive, or one statement with -c)
     homebase db backup [--download|-o FILE]
     homebase db restore FILE --yes  replace the database (pg_dump -Fc or .sql); backup first
+    homebase volume ls|push|pull    files in the app's volumes (see above)
+    homebase job [run|logs|stop N]  scheduled jobs (see above)
     homebase destroy --yes          remove the app; KEEPS volumes, database, env
     homebase destroy --data --yes   also delete them (a final database backup is kept)
     homebase eject [--force]        write the generated Dockerfile + .dockerignore
@@ -261,7 +332,10 @@ yet because DNS does not point at the server), context (what went into the image
 `status --prod`: url, domain, aliases, state, healthy, restarts, oom_kills (> 0: raise
 `memory`), current and previous release, database, volumes, volume_prefix (set after a
 rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, database_bytes).
-`server --json` lists the same per app. `rename`: app, renamed_from, domain, aliases, url,
+Also private, and jobs: name, schedule, timezone, command, running, next, last (id, state, trigger,
+started, finished, exit_code, error). `server --json` lists the same per app.
+`volume ls`: volumes, files (path, size, mtime, dir). `volume push`: dest, written, replaced,
+unchanged, bytes, restarted. `job`: jobs, each also with runs, newest first. `rename`: app, renamed_from, domain, aliases, url,
 volumes (docker names), database, project_file (homebase.toml if updated), dev_server.
 `alias`: app, domain, aliases, changed.
 
@@ -285,7 +359,8 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     release_command_failed  5     the release command failed; the old release still serves
     proxy_config_failed     5     the server's proxy rejected the route
     database_failed         5     database operation failed
-    deploy_in_progress      5     another deploy of the app runs; retry
+    deploy_in_progress      5     another deploy, upload or job of the app runs; retry
+    job_failed              5     `job run --wait`: the job failed; see logs
     ssh_failed              6     `ssh user@host` must work without a password prompt
     server_not_found        7     no dev server here: run `homebase`, or pass -a NAME
     app_not_found           7     not deployed on the server: `homebase deploy`
@@ -302,6 +377,8 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
 - Ask before `homebase init`, `uninstall` and `server add`: they change the whole machine
   or the server. Never expose a dev server on this Mac to the internet by other means
   (ngrok, cloudflared, port forwarding); deploy it instead.
+- Uploads can take long: run `homebase volume push` in the background and read its stderr. If it
+  stops, run the same command again. Only pass --restart when the user accepts a short downtime.
 - `homebase destroy` requires --yes and keeps data; only add --data when the user explicitly
   asks to delete the app's data.
 - To rename a deployed app, use `homebase rename`, never a new `name` in homebase.toml (that

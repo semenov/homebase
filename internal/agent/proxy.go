@@ -27,7 +27,7 @@ func unroute(cfg *serverConfig, a *proto.App) error {
 func reroute(cfg *serverConfig) {
 	apps, _ := listApps()
 	for _, a := range apps {
-		if a.Current == nil {
+		if a.Current == nil || a.Private {
 			continue
 		}
 		progress("Re-routing %s", a.Name)

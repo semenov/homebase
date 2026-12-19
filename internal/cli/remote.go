@@ -88,7 +88,8 @@ func Connect(target string) (*Remote, error) {
 		return r, nil
 	}
 	step("Installing homebase's helper (shipd) on %s", target)
-	up := r.command(r.sudo + "sh -c 'cat > " + agentPath + ".new && chmod 755 " + agentPath + ".new && mv " + agentPath + ".new " + agentPath + "'")
+	// a name of its own: another homebase may be doing the same right now
+	up := r.command(r.sudo + "sh -c 'f=" + agentPath + ".new.$$; cat > $f && chmod 755 $f && mv $f " + agentPath + " || { rm -f $f; exit 1; }'")
 	up.Stdin = bytes.NewReader(bin)
 	stderr.Reset()
 	up.Stderr = &stderr
@@ -280,4 +281,45 @@ func humanBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// StreamLogs is Stream for commands that write plain output and, when they
+// fail, the JSON error: that one is returned instead of printed.
+func (r *Remote) StreamLogs(args ...string) error {
+	cmd := r.command(r.sudo + agentPath + " " + shellJoin(args))
+	out := &logWriter{w: os.Stdout}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	var resp proto.Response
+	if json.Unmarshal(out.held, &resp) == nil && resp.Error != nil {
+		return resp.Error
+	}
+	os.Stdout.Write(out.held)
+	if e := sshError(err, stderr.String()); e != err {
+		return e
+	}
+	return proto.Errf(proto.CodeInternal, "", "could not read the logs: %v", err)
+}
+
+// logWriter passes output through, but holds back what looks like shipd's
+// JSON error.
+type logWriter struct {
+	w       io.Writer
+	held    []byte
+	started bool
+}
+
+func (l *logWriter) Write(b []byte) (int, error) {
+	if !l.started && len(l.held) == 0 && !bytes.HasPrefix(b, []byte(`{"ok":false`)) {
+		l.started = true
+	}
+	if l.started {
+		return l.w.Write(b)
+	}
+	l.held = append(l.held, b...)
+	return len(b), nil
 }

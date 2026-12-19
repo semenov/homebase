@@ -38,6 +38,9 @@ Deploy:
 7. Data: the container is replaced on every deploy. Files/SQLite: `volumes = ["/data"]` under
    [deploy] in homebase.toml, write under `$DATA_DIR`. Postgres: `homebase db add`, read
    `$DATABASE_URL`. Migrations: `release = "npm run migrate"` under [deploy].
+   Files the app needs before it can start: `homebase volume push FILE /data/...` (works before
+   the first deploy, resumes when run again). Scheduled work: `[[deploy.jobs]]` in homebase.toml,
+   then `homebase job`. An app only other apps may reach: `public = false` under [deploy].
 8. Secrets: `homebase env set KEY=value --prod` (stored on the server). Never put them in
    homebase.toml, which is committed.
 

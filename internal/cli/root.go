@@ -14,6 +14,7 @@ import (
 
 	"github.com/semenov/homebase/internal/config"
 	"github.com/semenov/homebase/internal/detect"
+	"github.com/semenov/homebase/internal/proto"
 )
 
 //go:embed docs.md
@@ -98,7 +99,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), destroyCmd(), ejectCmd(), serverCmd(),
+		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), destroyCmd(), ejectCmd(), serverCmd(),
 		agentsCmd(), docsCmd(), version, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -167,6 +168,8 @@ func helpText() string {
 		cmdDoc{"rename NEW", "rename the app, keeping its data and old domain"},
 		cmdDoc{"alias", "its other domains: add, rm (not redirects)"},
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},
+		cmdDoc{"volume", "files in its volumes: push (before the first deploy too), ls, pull"},
+		cmdDoc{"job", "its scheduled jobs: results, run, logs, stop"},
 		cmdDoc{"destroy", "remove the app; its data is kept unless --data"},
 		cmdDoc{"eject", "write the generated Dockerfile into the project"},
 		cmdDoc{"server", "your server; `server add user@host` sets one up"},
@@ -272,6 +275,12 @@ func docsCmd() *cobra.Command {
 			if d.Release != "" {
 				line("release cmd", "%s", d.Release)
 			}
+			if d.Public != nil && !*d.Public {
+				line("public", "no: only other apps on the server reach it, at http://%s:%d", d.App, d.Port)
+			}
+			for _, j := range d.Jobs {
+				line("job", "%s: %s (%s), %s", j.Name, j.Schedule, firstNonEmpty(j.Timezone, "UTC"), j.Command)
+			}
 			line("next", "%s", d.Next)
 			return nil
 		},
@@ -304,6 +313,8 @@ type deployPlan struct {
 	Aliases  []string     `json:"aliases,omitempty"`
 	Volumes  []string     `json:"volumes,omitempty"`
 	Release  string       `json:"release,omitempty"`
+	Public   *bool        `json:"public,omitempty"`
+	Jobs     []proto.Job  `json:"jobs,omitempty"`
 	Next     string       `json:"next"`
 }
 
@@ -342,6 +353,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 	}
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
+	p.Public, p.Jobs = d.Public, d.Jobs
 	p.Domain, p.Aliases, p.Volumes, p.Release = d.Domain, d.Aliases, d.Volumes, d.Release
 	plan, err := detect.Build(dir, d.Dockerfile, d.Start)
 	if err != nil {

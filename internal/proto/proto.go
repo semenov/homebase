@@ -37,6 +37,7 @@ const (
 	CodeSSH        = "ssh_failed"
 	CodeNotFound   = "app_not_found" // not deployed on the server
 	CodeNoPrevious = "no_previous_release"
+	CodeJob        = "job_failed"
 
 	CodeInternal = "internal"
 )
@@ -64,7 +65,7 @@ func ExitCode(code string) int {
 	case CodeBuild, CodeUpload:
 		return 4
 	case CodePortInUse, CodeStartFailed, CodeNotListening, CodeLaunchd,
-		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase:
+		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase, CodeJob:
 		return 5
 	case CodeSSH:
 		return 6
@@ -100,11 +101,96 @@ type App struct {
 	Memory     string   `json:"memory,omitempty"`  // docker memory limit, e.g. "256m"; empty = none
 	// VolumePrefix is the name the app's volumes were created under, set when
 	// the app was renamed: docker volumes cannot be renamed, so they keep it.
-	VolumePrefix string    `json:"volume_prefix,omitempty"`
-	Current      *Release  `json:"current,omitempty"`
-	Previous     *Release  `json:"previous,omitempty"`
-	CertByShip   bool      `json:"cert_by_ship,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	VolumePrefix string `json:"volume_prefix,omitempty"`
+	// Private apps have no domain and no proxy route. Other apps on the server
+	// reach them at http://<name>:<port>; Aliases are then more such names.
+	Private bool `json:"private,omitempty"`
+	// Seeded is set when files were pushed to the volumes before the first
+	// release: docker then no longer gives them the owner the image wants.
+	Seeded     bool      `json:"seeded,omitempty"`
+	Jobs       []Job     `json:"jobs,omitempty"`
+	Current    *Release  `json:"current,omitempty"`
+	Previous   *Release  `json:"previous,omitempty"`
+	CertByShip bool      `json:"cert_by_ship,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Job is a command that runs on a schedule in its own container, with the
+// current release's image and the app's env and volumes. It is also the
+// [[deploy.jobs]] table of homebase.toml.
+type Job struct {
+	Name     string `json:"name" toml:"name"`
+	Schedule string `json:"schedule" toml:"schedule"`                     // cron: minute hour day month weekday
+	Timezone string `json:"timezone,omitempty" toml:"timezone,omitempty"` // default UTC
+	Command  string `json:"command" toml:"command"`
+	Memory   string `json:"memory,omitempty" toml:"memory,omitempty"`   // limit like "4g"; not the app's
+	Timeout  string `json:"timeout,omitempty" toml:"timeout,omitempty"` // like "4h"; default 24h
+}
+
+// States of a job's run.
+const (
+	RunRunning     = "running"
+	RunOK          = "ok"
+	RunFailed      = "failed"
+	RunTimeout     = "timeout"
+	RunOOM         = "out_of_memory"
+	RunStopped     = "stopped"     // by `homebase job stop`, or the server shut down
+	RunInterrupted = "interrupted" // ended without a result, e.g. the server lost power
+)
+
+// JobRun is one run of a job.
+type JobRun struct {
+	ID       string     `json:"id"`
+	State    string     `json:"state"`
+	Trigger  string     `json:"trigger"` // schedule | manual
+	Started  time.Time  `json:"started"`
+	Finished *time.Time `json:"finished,omitempty"`
+	ExitCode int        `json:"exit_code"`
+	Release  string     `json:"release,omitempty"`
+	Error    string     `json:"error,omitempty"`
+}
+
+type JobStatus struct {
+	Job
+	Running bool       `json:"running"`
+	Next    *time.Time `json:"next,omitempty"`
+	Last    *JobRun    `json:"last,omitempty"`
+	Runs    []JobRun   `json:"runs,omitempty"` // newest first; only in `homebase job`
+}
+
+// VolumeFile is a file in an app's volume. Path is the container path.
+type VolumeFile struct {
+	Path  string    `json:"path"`
+	Size  int64     `json:"size"`
+	Mtime time.Time `json:"mtime"`
+	Dir   bool      `json:"dir,omitempty"`
+}
+
+// PushFile is a file to upload; Rel is relative to the destination, "" when
+// the destination is the file itself.
+type PushFile struct {
+	Rel   string    `json:"rel"`
+	Size  int64     `json:"size"`
+	Mtime time.Time `json:"mtime"`
+	Mode  uint32    `json:"mode"`
+	// filled in by the server
+	ID     string `json:"id,omitempty"`
+	Offset int64  `json:"offset,omitempty"` // bytes that are already there
+	State  string `json:"state,omitempty"`  // "" = send it | uploaded | same (already in place)
+}
+
+// PushPlan is what `shipd volume begin` returns.
+type PushPlan struct {
+	Dest  string     `json:"dest"` // container path the files go to
+	Files []PushFile `json:"files"`
+}
+
+// PullFile asks for a file of a volume from an offset.
+type PullFile struct {
+	Path   string `json:"path"`
+	ID     string `json:"id"`
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
 }
 
 // Database is an app's database in the server's shared Postgres.
@@ -134,28 +220,32 @@ type Resources struct {
 
 type AppStatus struct {
 	App
-	Database  *Database  `json:"database,omitempty"`
-	Resources *Resources `json:"resources,omitempty"`
-	OOMKills  int        `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
-	State     string     `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
-	Healthy   bool       `json:"healthy"`
-	Restarts  int        `json:"restarts"`
+	Jobs      []JobStatus `json:"jobs,omitempty"` // instead of App's
+	Database  *Database   `json:"database,omitempty"`
+	Resources *Resources  `json:"resources,omitempty"`
+	OOMKills  int         `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
+	State     string      `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
+	Healthy   bool        `json:"healthy"`
+	Restarts  int         `json:"restarts"`
 }
 
 type DeployResult struct {
-	App      string   `json:"app"`
-	URL      string   `json:"url"`
-	Domain   string   `json:"domain"`
-	Aliases  []string `json:"aliases,omitempty"`
-	TLS      bool     `json:"tls"`
-	Release  Release  `json:"release"`
-	Warnings []string `json:"warnings,omitempty"`
+	App      string      `json:"app"`
+	Private  bool        `json:"private,omitempty"`
+	Jobs     []JobStatus `json:"jobs,omitempty"`
+	URL      string      `json:"url"`
+	Domain   string      `json:"domain"`
+	Aliases  []string    `json:"aliases,omitempty"`
+	TLS      bool        `json:"tls"`
+	Release  Release     `json:"release"`
+	Warnings []string    `json:"warnings,omitempty"`
 }
 
 // RenameResult is what `shipd rename` returns.
 type RenameResult struct {
 	App         string   `json:"app"`
 	RenamedFrom string   `json:"renamed_from"`
+	Private     bool     `json:"private,omitempty"`
 	Domain      string   `json:"domain"`
 	Aliases     []string `json:"aliases,omitempty"`
 	URL         string   `json:"url,omitempty"`

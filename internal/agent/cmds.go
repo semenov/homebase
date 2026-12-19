@@ -49,6 +49,7 @@ func cmdHasImage(args []string) (any, error) {
 func appStatus(a *proto.App) *proto.AppStatus {
 	st := &proto.AppStatus{App: *a, State: "stopped"}
 	st.Database, _ = loadDB(a.Name)
+	st.Jobs = jobStatuses(a, 0)
 	if a.Current == nil {
 		return st
 	}
@@ -305,6 +306,7 @@ func cmdDestroy(args []string) (any, error) {
 		return nil, err
 	}
 	defer unlock()
+	removeJobs(a.Name, nil) // running ones end with their containers below
 	progress("Removing containers")
 	ids, _ := output("docker", "ps", "-aq", "--filter", "label=ship.app="+a.Name)
 	rm := strings.Fields(ids)
@@ -322,6 +324,7 @@ func cmdDestroy(args []string) (any, error) {
 			return nil, err
 		}
 	}
+	unpublish(a.Name)
 	progress("Removing images")
 	if imgs, _ := output("docker", "images", "ship/"+a.Name, "--format", "{{.Repository}}:{{.Tag}}"); strings.TrimSpace(imgs) != "" {
 		combined("docker", append([]string{"rmi"}, strings.Fields(imgs)...)...)
@@ -336,7 +339,7 @@ func cmdDestroy(args []string) (any, error) {
 	if !*data {
 		// keep the app record (without releases), env, database and volumes so a
 		// later deploy picks them up again and `destroy --data` can still find them
-		a.Current, a.Previous, a.UpdatedAt = nil, nil, time.Now().UTC()
+		a.Current, a.Previous, a.Jobs, a.UpdatedAt = nil, nil, nil, time.Now().UTC()
 		if err := saveApp(a); err != nil {
 			return nil, err
 		}

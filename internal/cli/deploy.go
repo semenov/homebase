@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"github.com/semenov/homebase/internal/config"
 	"github.com/semenov/homebase/internal/detect"
 	"github.com/semenov/homebase/internal/proto"
+	"github.com/semenov/homebase/internal/schedule"
 )
 
 type deployOpts struct {
@@ -95,6 +97,10 @@ func runDeploy(arg string, o deployOpts) error {
 	if err != nil {
 		return err
 	}
+	// before the build, which may take minutes
+	if err := checkDeploy(d, o.domain); err != nil {
+		return err
+	}
 	port := firstNonZero(o.port, d.Port, plan.Port)
 	step("Deploying %s to %s %s", name, server, errPalette.dim(fmt.Sprintf("(%s, port %d)", plan.Stack, port)))
 
@@ -153,6 +159,15 @@ func runDeploy(arg string, o deployOpts) error {
 	}
 	// homebase.toml is the source of truth for the limit: no value removes it
 	args = append(args, "--memory", firstNonEmpty(o.memory, d.Memory, "none"))
+	if d.Public != nil {
+		args = append(args, "--public", strconv.FormatBool(*d.Public))
+	}
+	// the jobs too: one that is no longer in the file is removed
+	jobs, err := json.Marshal(append([]proto.Job{}, d.Jobs...))
+	if err != nil {
+		return err
+	}
+	args = append(args, "--jobs", string(jobs))
 	var res proto.DeployResult
 	if err := r.Agent(nil, &res, args...); err != nil {
 		return err
@@ -197,9 +212,10 @@ func runDeploy(arg string, o deployOpts) error {
 	}{res, ctxInfo}
 	emit(out, func(u *UI) {
 		u.OK("%s is live", res.App)
-		u.KV("URL", res.URL)
-		aliasLines(u, res.Aliases)
+		u.KV("URL", res.URL+privateNote(u, res.Private))
+		aliasLines(u, res.URL, res.Aliases)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
+		jobLines(u, res.Jobs)
 		u.KV("Server", server)
 		if len(res.Warnings) > 0 {
 			u.gap()
@@ -209,6 +225,34 @@ func runDeploy(arg string, o deployOpts) error {
 		}
 		u.Hint("Check on it with", "homebase status --prod")
 	})
+	return nil
+}
+
+// checkDeploy finds mistakes in the [deploy] table.
+func checkDeploy(d *config.Deploy, domain string) error {
+	if d.Public != nil && !*d.Public && firstNonEmpty(domain, d.Domain) != "" {
+		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
+	}
+	seen := map[string]bool{}
+	for _, j := range d.Jobs {
+		switch {
+		case j.Name == "":
+			return errf(CodeConfig, `give it one: name = "daily"`, "a job under [[deploy.jobs]] has no name")
+		case seen[j.Name]:
+			return errf(CodeConfig, "", "two jobs are called %q", j.Name)
+		case j.Command == "":
+			return errf(CodeConfig, "", "job %q has no command", j.Name)
+		}
+		seen[j.Name] = true
+		if _, err := schedule.Calendar(j.Schedule, j.Timezone); err != nil {
+			return errf(CodeConfig, `use e.g. schedule = "0 5 * * *" and timezone = "Europe/Belgrade"`, "job %q: %v", j.Name, err)
+		}
+		if j.Timeout != "" {
+			if t, err := time.ParseDuration(j.Timeout); err != nil || t < time.Second {
+				return errf(CodeConfig, `use a duration like "30m" or "4h"`, "job %q: invalid timeout %q", j.Name, j.Timeout)
+			}
+		}
+	}
 	return nil
 }
 

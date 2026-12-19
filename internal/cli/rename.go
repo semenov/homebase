@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,8 +75,13 @@ func runRename(to, domain string, noAlias bool) error {
 	}
 	emit(out, func(u *UI) {
 		u.OK("%s is now %s", from, res.App)
-		u.KV("URL", firstNonEmpty(res.URL, "https://"+res.Domain+u.p.dim(" (no release running)")))
-		aliasLines(u, res.Aliases)
+		switch {
+		case res.URL != "":
+			u.KV("URL", res.URL+privateNote(u, res.Private))
+		case !res.Private:
+			u.KV("URL", "https://"+res.Domain+u.p.dim(" (no release running)"))
+		}
+		aliasLines(u, res.URL, res.Aliases)
 		for _, v := range res.Volumes {
 			if strings.HasPrefix(v, "ship-"+res.App+"-") {
 				u.KV("Volume", v)
@@ -104,7 +108,7 @@ func runRename(to, domain string, noAlias bool) error {
 			u.Para("homebase.toml was not changed (the current folder is not this app's project): set name = %q in the app's homebase.toml.", res.App)
 		}
 		if len(res.Aliases) > 0 {
-			u.Hint("When no client uses an old domain any more:", "homebase alias rm "+res.Aliases[0])
+			u.Hint("When nothing uses the old address any more:", "homebase alias rm "+res.Aliases[0])
 		}
 	})
 	return nil
@@ -227,6 +231,7 @@ func runAlias(op string, domains []string) error {
 	}
 	var res struct {
 		App         string   `json:"app"`
+		URL         string   `json:"url"`
 		Domain      string   `json:"domain"`
 		Aliases     []string `json:"aliases"`
 		Changed     []string `json:"changed"`
@@ -247,14 +252,14 @@ func runAlias(op string, domains []string) error {
 	emit(res, func(u *UI) {
 		switch {
 		case op == "add" && len(res.Changed) > 0:
-			u.OK("%s is now also served on %s", res.App, joinURLs(res.Changed))
+			u.OK("%s is now also served on %s", res.App, joinURLs(res.URL, res.Changed))
 		case op == "rm" && len(res.Changed) > 0:
-			u.Off("%s is no longer served on %s", res.App, joinURLs(res.Changed))
+			u.Off("%s is no longer served on %s", res.App, joinURLs(res.URL, res.Changed))
 		default:
 			u.Head("ALIASES  " + u.p.dim(res.App+" on "+r.Target))
 		}
-		u.KV("URL", "https://"+res.Domain)
-		aliasLines(u, res.Aliases)
+		u.KV("URL", firstNonEmpty(res.URL, "https://"+res.Domain))
+		aliasLines(u, res.URL, res.Aliases)
 		if len(res.Aliases) == 0 {
 			u.Line("    " + u.p.dim("no aliases"))
 		}
@@ -271,13 +276,13 @@ func runAlias(op string, domains []string) error {
 	return nil
 }
 
-func joinURLs(domains []string) string {
+func joinURLs(url string, domains []string) string {
 	s := ""
 	for i, d := range domains {
 		if i > 0 {
 			s += ", "
 		}
-		s += fmt.Sprintf("https://%s", d)
+		s += aliasURL(url, d)
 	}
 	return s
 }

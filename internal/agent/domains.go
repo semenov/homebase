@@ -30,7 +30,11 @@ func normDomain(d string) string {
 }
 
 // siteNames are the names an app is served on: its domain, then its aliases.
+// A private app has no site.
 func siteNames(a *proto.App) []string {
+	if a.Private {
+		return nil
+	}
 	return append([]string{a.Domain}, a.Aliases...)
 }
 
@@ -47,6 +51,9 @@ func domainOwner(d string, except ...string) *proto.App {
 
 // checkDomainsFree fails if another app already serves one of a's names.
 func checkDomainsFree(a *proto.App, except ...string) error {
+	if err := checkPrivateNamesFree(a, except...); err != nil {
+		return err
+	}
 	for _, d := range siteNames(a) {
 		o := domainOwner(d, append(except, a.Name)...)
 		switch {
@@ -67,10 +74,14 @@ func addAliases(a *proto.App, domains []string) ([]string, error) {
 	var added []string
 	for _, d := range domains {
 		d = normDomain(d)
-		if err := checkDomain(d); err != nil {
+		check := checkDomain
+		if a.Private {
+			check = checkPrivateName
+		}
+		if err := check(d); err != nil {
 			return nil, err
 		}
-		if d == a.Domain || slices.Contains(a.Aliases, d) {
+		if d == a.Domain || a.Private && d == a.Name || slices.Contains(a.Aliases, d) {
 			continue
 		}
 		a.Aliases = append(a.Aliases, d)
@@ -161,7 +172,17 @@ func cmdAlias(args []string) (any, error) {
 			return nil, proto.Errf(proto.CodeUsage, "", "unknown alias operation %q", op)
 		}
 		if len(changed) > 0 {
-			if a.Current != nil {
+			if a.Current != nil && a.Private {
+				// docker can't change the names of a running container, so this
+				// replaces it, like a restart
+				cfg, err := loadServer("")
+				if err != nil {
+					return nil, err
+				}
+				if _, err := release(cfg, a, a.Current.Image, a.Current.ContainerPort, 60*time.Second, ""); err != nil {
+					return nil, err
+				}
+			} else if a.Current != nil {
 				cfg, err := loadServer("")
 				if err != nil {
 					return nil, err
@@ -179,7 +200,7 @@ func cmdAlias(args []string) (any, error) {
 			}
 		}
 	}
-	return map[string]any{"app": a.Name, "domain": a.Domain, "aliases": orEmpty(a.Aliases), "changed": orEmpty(changed), "warnings": warnings}, nil
+	return map[string]any{"app": a.Name, "url": a.URL, "domain": a.Domain, "aliases": orEmpty(a.Aliases), "changed": orEmpty(changed), "warnings": warnings}, nil
 }
 
 func orEmpty(s []string) []string {
@@ -249,6 +270,10 @@ func cmdRename(args []string) (any, error) {
 		return nil, err
 	}
 
+	if job := runningJob(a); job != "" {
+		return nil, proto.Errf(proto.CodeLocked, "wait for it, or stop it: homebase job stop "+job+" -a "+a.Name, "the job %q is running", job)
+	}
+
 	n := *a
 	n.Name = *to
 	n.Aliases = slices.Clone(a.Aliases)
@@ -256,18 +281,31 @@ func cmdRename(args []string) (any, error) {
 	if n.VolumePrefix == n.Name { // renamed back
 		n.VolumePrefix = ""
 	}
-	if *domain != "" {
-		n.Domain = normDomain(*domain)
-	} else if n.Domain, err = defaultDomain(cfg, n.Name); err != nil {
-		return nil, err
+	if n.Private {
+		if *domain != "" {
+			return nil, proto.Errf(proto.CodeUsage, "rename it without --domain", "a private app has no domain")
+		}
+		if err := checkPrivateName(n.Name); err != nil {
+			return nil, err
+		}
+		if !*noAlias && !slices.Contains(n.Aliases, a.Name) {
+			n.Aliases = append([]string{a.Name}, n.Aliases...)
+		}
+		n.Aliases = slices.DeleteFunc(n.Aliases, func(d string) bool { return d == n.Name })
+	} else {
+		if *domain != "" {
+			n.Domain = normDomain(*domain)
+		} else if n.Domain, err = defaultDomain(cfg, n.Name); err != nil {
+			return nil, err
+		}
+		if err := checkDomain(n.Domain); err != nil {
+			return nil, err
+		}
+		if !*noAlias && a.Domain != n.Domain && !slices.Contains(n.Aliases, a.Domain) {
+			n.Aliases = append([]string{a.Domain}, n.Aliases...)
+		}
+		n.Aliases = slices.DeleteFunc(n.Aliases, func(d string) bool { return d == n.Domain })
 	}
-	if err := checkDomain(n.Domain); err != nil {
-		return nil, err
-	}
-	if !*noAlias && a.Domain != n.Domain && !slices.Contains(n.Aliases, a.Domain) {
-		n.Aliases = append([]string{a.Domain}, n.Aliases...)
-	}
-	n.Aliases = slices.DeleteFunc(n.Aliases, func(d string) bool { return d == n.Domain })
 	if err := checkDomainsFree(&n, a.Name); err != nil {
 		return nil, err
 	}
@@ -319,8 +357,13 @@ func cmdRename(args []string) (any, error) {
 
 	var warnings []string
 	if n.Current != nil {
-		progress("Routing https://%s → 127.0.0.1:%d", strings.Join(siteNames(&n), ", https://"), n.Current.HostPort)
-		if warnings, err = renameRoute(cfg, a.Name, &n); err != nil {
+		if n.Private {
+			n.URL = privateURL(n.Name, n.Current.ContainerPort) // published below
+		} else {
+			progress("Routing https://%s → 127.0.0.1:%d", strings.Join(siteNames(&n), ", https://"), n.Current.HostPort)
+			warnings, err = renameRoute(cfg, a.Name, &n)
+		}
+		if err != nil {
 			undoTags()
 			return nil, err
 		}
@@ -349,9 +392,23 @@ func cmdRename(args []string) (any, error) {
 			os.Rename(filepath.Join(backupsDir, a.Name), filepath.Join(backupsDir, n.Name))
 		}
 	}
+	os.Rename(jobsDir(a.Name), jobsDir(n.Name))
+	removeJobs(a.Name, nil)
+	if err := syncJobs(&n); err != nil {
+		warnings = append(warnings, "its jobs could not be scheduled: "+err.Error())
+	}
 	os.RemoveAll(appDir(a.Name)) // the lock is held through the open file
+	if n.Private && n.Current != nil {
+		// a running container can't get another private name: replace it, like a
+		// restart. The old one answers at the old name until then.
+		if _, err := release(cfg, &n, n.Current.Image, n.Current.ContainerPort, 60*time.Second, ""); err != nil {
+			return nil, proto.Errf(proto.CodeContainer, "fix it and run: homebase restart --prod -a "+n.Name,
+				"renamed, but the app did not restart, so it still answers only at http://%s: %v", a.Name, err)
+		}
+		unpublish(a.Name)
+	}
 
-	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Domain: n.Domain, Aliases: n.Aliases, URL: n.URL, TLS: n.TLS, Warnings: warnings}
+	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Private: n.Private, Domain: n.Domain, Aliases: n.Aliases, URL: n.URL, TLS: n.TLS, Warnings: warnings}
 	for _, v := range n.Volumes {
 		res.Volumes = append(res.Volumes, volumeName(volumePrefix(&n), v))
 	}

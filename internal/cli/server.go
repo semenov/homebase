@@ -395,6 +395,9 @@ func openCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if st.Private {
+					return errf(CodeUsage, "other apps on the server reach it at "+st.URL, "%s is private: it has no public address", st.Name)
+				}
 				return exec.Command("open", st.URL).Run()
 			}
 			cfg, err := loadConfig()

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -35,6 +36,8 @@ func cmdDeploy(args []string) (any, error) {
 	var volumes, aliases stringList
 	fs.Var(&volumes, "volume", "container path backed by a persistent volume (repeatable)")
 	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
+	public := fs.String("public", "", `"true", "false", or "" to keep what the app has (a new app is public)`)
+	jobsJSON := fs.String("jobs", "", "scheduled jobs as JSON; they replace the app's jobs")
 	ip := fs.String("ip", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
 	if err := parse(fs, args); err != nil {
@@ -70,13 +73,29 @@ func cmdDeploy(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if *domain != "" {
+	var warnings []string
+	if a.Private != (*public == "false") && *public != "" {
+		a.Private = !a.Private
+		if a.Private && a.Domain != "" && a.Current != nil {
+			warnings = append(warnings, "the app is private now: "+strings.Join(append([]string{a.Domain}, a.Aliases...), ", ")+" no longer reaches it")
+		}
+		a.Aliases = nil // domains and private names don't mix
+	}
+	if a.Private {
+		if *domain != "" {
+			return nil, proto.Errf(proto.CodeConfig, "remove the domain, or public = false", "a private app has no domain")
+		}
+		if err := checkPrivateName(a.Name); err != nil {
+			return nil, err
+		}
+		a.Domain, a.TLS = "", false
+	} else if *domain != "" {
 		a.Domain = normDomain(*domain)
 		if err := checkDomain(a.Domain); err != nil {
 			return nil, err
 		}
 	}
-	if a.Domain == "" {
+	if a.Domain == "" && !a.Private {
 		if a.Domain, err = defaultDomain(cfg, a.Name); err != nil {
 			return nil, err
 		}
@@ -101,16 +120,43 @@ func cmdDeploy(args []string) (any, error) {
 		}
 		a.Memory = strings.ToLower(*memory)
 	}
+	if err := addVolumes(a, volumes); err != nil {
+		return nil, err
+	}
+	if *jobsJSON != "" {
+		var jobs []proto.Job
+		if err := json.Unmarshal([]byte(*jobsJSON), &jobs); err != nil {
+			return nil, proto.Errf(proto.CodeUsage, "", "invalid --jobs: %v", err)
+		}
+		if err := checkJobs(jobs); err != nil {
+			return nil, err
+		}
+		a.Jobs = jobs
+	}
+	res, err := release(cfg, a, *image, *port, *timeout, *releaseCmd)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncJobs(a); err != nil {
+		warnings = append(warnings, "the app is live, but its jobs could not be scheduled: "+err.Error())
+	}
+	res.Jobs = jobStatuses(a, 0)
+	res.Warnings = append(warnings, res.Warnings...)
+	return res, nil
+}
+
+// addVolumes adds container paths to the app's persistent volumes. They are
+// only ever added: dropping one from homebase.toml must not hide data.
+func addVolumes(a *proto.App, volumes []string) error {
 	for _, v := range volumes {
 		if !path.IsAbs(v) || path.Clean(v) == "/" {
-			return nil, proto.Errf(proto.CodeConfig, `use absolute paths like "/data"`, "invalid volume path %q", v)
+			return proto.Errf(proto.CodeConfig, `use absolute paths like "/data"`, "invalid volume path %q", v)
 		}
-		// volumes are only ever added: dropping one from homebase.toml must not hide data
 		if v = path.Clean(v); !slices.Contains(a.Volumes, v) {
 			a.Volumes = append(a.Volumes, v)
 		}
 	}
-	return release(cfg, a, *image, *port, *timeout, *releaseCmd)
+	return nil
 }
 
 func defaultDomain(cfg *serverConfig, app string) (string, error) {
@@ -149,6 +195,12 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		rel.Container += "b"
 	}
 
+	if a.Seeded && a.Current == nil {
+		if err := ownSeededVolumes(a, image); err != nil {
+			return nil, err
+		}
+	}
+
 	if releaseCmd != "" {
 		if err := runReleaseCommand(a, rel, envFile, releaseCmd); err != nil {
 			pruneImages(a)
@@ -157,9 +209,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	}
 
 	progress("Starting container %s (port %d → %d)", rel.Container, hostPort, containerPort)
-	args := []string{"run", "-d",
-		"--name", rel.Container,
-		"--restart", "unless-stopped",
+	args := []string{"--restart", "unless-stopped",
 		"--label", "ship.app=" + a.Name,
 		"--label", "ship.release=" + rel.ID,
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", hostPort, containerPort),
@@ -168,10 +218,10 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		args = append(args, "--memory", a.Memory, "--memory-swap", a.Memory)
 	}
 	args = append(args, containerEnv(a, envFile, containerPort)...)
-	out, err := combined("docker", append(args, image)...)
+	out, err := startContainer(rel.Container, releaseOf(a), append(args, image)...)
 	if err != nil {
 		discard(a, rel.Container)
-		return nil, &proto.Error{Code: proto.CodeContainer, Message: "docker run failed", Logs: tail(out, 20)}
+		return nil, &proto.Error{Code: proto.CodeContainer, Message: "the container did not start", Logs: tail(out, 20)}
 	}
 
 	progress("Waiting for the app to answer on %s (timeout %s)", a.HealthPath, timeout)
@@ -181,9 +231,27 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		return nil, err
 	}
 
-	warnings, err := route(cfg, a, hostPort)
+	var warnings []string
+	if a.Private {
+		// from here on the new release answers at the private address; the old
+		// one leaves it when it stops
+		if err := publish(rel.Container, a); err != nil {
+			discard(a, rel.Container)
+			return nil, err
+		}
+		a.URL, a.TLS = privateURL(a.Name, containerPort), false
+		if a.Current != nil && a.Current.ContainerPort != containerPort {
+			warnings = append(warnings, fmt.Sprintf("the port changed from %d to %d: the address is now %s", a.Current.ContainerPort, containerPort, a.URL))
+		}
+		if was, lerr := loadApp(a.Name); lerr == nil && !was.Private {
+			err = unroute(cfg, was)
+		}
+		a.CertByShip = false
+	} else {
+		warnings, err = route(cfg, a, hostPort)
+	}
 	if err != nil {
-		if a.Current != nil {
+		if a.Current != nil && !a.Private {
 			route(cfg, a, a.Current.HostPort) // point the proxy back at the running release
 		}
 		discard(a, rel.Container)
@@ -195,6 +263,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		a.Previous = old
 	}
 	a.Current = &rel
+	a.Seeded = false
 	a.UpdatedAt = time.Now().UTC()
 	if err := saveApp(a); err != nil {
 		return nil, err
@@ -204,8 +273,11 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		combined("docker", "stop", "-t", "15", old.Container)
 		combined("docker", "rm", old.Container)
 	}
+	if !a.Private {
+		unpublish(a.Name) // it may have been private
+	}
 	pruneImages(a)
-	return &proto.DeployResult{App: a.Name, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its
@@ -234,14 +306,18 @@ func volumeName(app, p string) string {
 func runReleaseCommand(a *proto.App, rel proto.Release, envFile, cmd string) error {
 	progress("Running release command: %s", cmd)
 	name := "ship-" + a.Name + "-release-" + rel.ID
-	args := append([]string{"run", "--rm", "--name", name, "--label", "ship.app=" + a.Name},
+	args := append([]string{"--label", "ship.app=" + a.Name},
 		containerEnv(a, envFile, rel.ContainerPort)...)
 	args = append(args, "--entrypoint", "sh", rel.Image, "-c", cmd)
 	ctx, cancel := context.WithTimeout(context.Background(), releaseLimit)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	defer combined("docker", "rm", "-f", name)
+	text, err := createContainer(name, releaseOf(a), args...)
+	out := []byte(text)
+	if err == nil {
+		out, err = exec.CommandContext(ctx, "docker", "start", "-a", name).CombinedOutput()
+	}
 	if err != nil {
-		combined("docker", "rm", "-f", name)
 		msg := "release command failed"
 		if ctx.Err() != nil {
 			msg = "release command timed out after " + releaseLimit.String()

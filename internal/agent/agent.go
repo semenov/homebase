@@ -80,6 +80,22 @@ func Main(args []string) int {
 		data, err = cmdAlias(rest)
 	case "rename":
 		data, err = cmdRename(rest)
+	case "job":
+		if len(rest) > 0 && rest[0] == "logs" {
+			if err = jobLogs(rest[1:]); err == nil {
+				return 0
+			}
+			break
+		}
+		data, err = cmdJob(rest)
+	case "volume":
+		if len(rest) > 0 && rest[0] == "send" {
+			if err = volumeSend(rest[1:]); err == nil {
+				return 0
+			}
+			break
+		}
+		data, err = cmdVolume(rest)
 	case "tunnel", "share":
 		err = proto.Errf(proto.CodeUsage, "update homebase on that Mac (brew upgrade homebase)",
 			"sharing dev servers from Macs was removed: they run as their user and must not be reachable from the internet")
