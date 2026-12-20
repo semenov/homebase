@@ -96,6 +96,8 @@ func Main(args []string) int {
 			break
 		}
 		data, err = cmdVolume(rest)
+	case "backup":
+		data, err = cmdBackup(rest)
 	case "tunnel", "share":
 		err = proto.Errf(proto.CodeUsage, "update homebase on that Mac (brew upgrade homebase)",
 			"sharing dev servers from Macs was removed: they run as their user and must not be reachable from the internet")

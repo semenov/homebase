@@ -40,7 +40,8 @@ Deploy:
    `$DATABASE_URL`. Migrations: `release = "npm run migrate"` under [deploy].
    Files the app needs before it can start: `homebase volume push FILE /data/...` (works before
    the first deploy, resumes when run again). Scheduled work: `[[deploy.jobs]]` in homebase.toml,
-   then `homebase job`. An app only other apps may reach: `public = false` under [deploy].
+   then `homebase job`. Files that can't be rebuilt: list them in `backup = ["/data"]` under
+   [deploy]; they are backed up nightly (`homebase backup ls`, `restore`, `test`). An app only other apps may reach: `public = false` under [deploy].
 8. Secrets: `homebase env set KEY=value --prod` (stored on the server). Never put them in
    homebase.toml, which is committed.
 

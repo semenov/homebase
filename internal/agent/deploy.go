@@ -38,6 +38,7 @@ func cmdDeploy(args []string) (any, error) {
 	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
 	public := fs.String("public", "", `"true", "false", or "" to keep what the app has (a new app is public)`)
 	jobsJSON := fs.String("jobs", "", "scheduled jobs as JSON; they replace the app's jobs")
+	backupJSON := fs.String("backup", "", "paths in volumes to back up, as JSON; null: not decided")
 	ip := fs.String("ip", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
 	if err := parse(fs, args); err != nil {
@@ -133,12 +134,39 @@ func cmdDeploy(args []string) (any, error) {
 		}
 		a.Jobs = jobs
 	}
+	if *backupJSON != "" {
+		var paths []string
+		if err := json.Unmarshal([]byte(*backupJSON), &paths); err != nil {
+			return nil, proto.Errf(proto.CodeUsage, "", "invalid --backup: %v", err)
+		}
+		if paths != nil {
+			if paths, err = cleanBackupPaths(a, paths); err != nil {
+				return nil, err
+			}
+		}
+		for _, p := range a.BackupPaths {
+			if !slices.ContainsFunc(paths, func(n string) bool { return p == n || strings.HasPrefix(p, n+"/") }) {
+				warnings = append(warnings, p+" is no longer backed up: it is not in `backup` in homebase.toml")
+			}
+		}
+		a.BackupPaths = paths
+	}
 	res, err := release(cfg, a, *image, *port, *timeout, *releaseCmd)
 	if err != nil {
 		return nil, err
 	}
 	if err := syncJobs(a); err != nil {
 		warnings = append(warnings, "the app is live, but its jobs could not be scheduled: "+err.Error())
+	}
+	if len(a.BackupPaths) > 0 {
+		if !backupsEnabled() {
+			if err := enableBackups(""); err != nil {
+				warnings = append(warnings, "the app is live, but nightly backups could not be turned on: "+err.Error())
+			}
+		}
+		if len(readBackupState().Copies) == 0 {
+			warnings = append(warnings, "backups run every night, but stay on the server: run `homebase backup` once on the Mac that should keep copies")
+		}
 	}
 	res.Jobs = jobStatuses(a, 0)
 	res.Warnings = append(warnings, res.Warnings...)

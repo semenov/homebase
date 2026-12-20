@@ -175,7 +175,14 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 		u.KV("Database", st.Database.Engine+" "+st.Database.Name+u.p.dim(" · DATABASE_URL, homebase db shell"))
 	}
 	jobLines(u, st.Jobs)
+	backupLines(u, st)
 	u.KV("Server", server)
+	if st.Backup != nil {
+		for _, w := range st.Backup.Warnings {
+			u.gap()
+			u.Bullet(u.p.amber("!"), w)
+		}
+	}
 	for _, j := range st.Jobs {
 		if l := j.Last; l != nil && jobFailed(l.State) {
 			u.gap()
@@ -741,6 +748,9 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 			if j.Last != nil && jobFailed(j.Last.State) {
 				detail += " · job " + j.Name + " failed"
 			}
+		}
+		if a.Backup != nil && len(a.Backup.Warnings) > 0 {
+			detail += " · check its backups (status --prod)"
 		}
 		if a.Private {
 			detail += " · private"

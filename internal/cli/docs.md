@@ -166,6 +166,54 @@ the server was down starts once it is back.
 `status --prod` shows each job's last result and next run. States of a run: running, ok, failed
 (exit_code), timeout, out_of_memory, stopped, interrupted (e.g. the server went down).
 
+## Backups
+
+    [deploy]
+    volumes = ["/data"]
+    backup = ["/data/app.db", "/data/uploads"]    # paths in volumes; leave out what can be rebuilt
+
+Every night at 4 (server time) the server takes a backup of each app: the files in `backup`, its
+Postgres database, its env and homebase's record of it. A deploy with `backup` turns this on;
+`homebase backup` does too. Without a `backup` line the files in volumes are NOT saved, and
+status says so; `backup = []` means that is intended.
+
+    homebase backup [--all]         take one now and copy it to this Mac. The first time also sets
+                                    up the nightly copy (--server-only: neither)
+    homebase backup ls [APP]        date, size, and where each one is: server, here, or both
+    homebase backup restore [APP] [--at DATE|ID] --yes
+    homebase backup test [APP] [--at DATE|ID]
+    homebase backup key             the encryption key
+    homebase backup off             stop copying to this Mac; the copies stay
+
+- The Mac copies new backups over SSH into ~/Backups/homebase/<server>, a restic repository of its
+  own: encrypted, only changes are stored, and what is copied is verified. It tries at 5 and a few
+  times later in the day, or when it wakes up. Log: ~/Library/Logs/homebase/backup.log.
+- Both sides keep the last backup of 7 days, 4 weeks and 6 months. `destroy --data` keeps backups.
+- The key is on the server and in ~/.config/homebase/backup/ on the Mac. Tell the user to put it
+  (`homebase backup key`) into a password manager, too: without it the backups are unreadable.
+- SQLite databases are found by their content and copied with SQLite's backup function, then
+  checked. In WAL mode the app doesn't notice; with a rollback journal, writes wait until the copy
+  is done. The server needs free space for a second copy of the app's databases meanwhile.
+- Appending to a database costs little. Small changes all over a big one can store most of it again
+  every night, so watch the server's disk (`homebase server`); a backup that might not fit is refused.
+- Other files are read in place, so a file that is being written can be saved half-written.
+- A backup that fails (a missing path, a damaged database, no space) doesn't replace good ones;
+  status shows why.
+
+`restore` unpacks and checks the backup first, saves the present state as a backup of its own
+("before a restore", kept for 30 days), and then stops the app only while the files and the database
+are swapped. What the app wrote between that save and the stop is lost. Everything in the backed-up
+paths is replaced, other files stay. The app keeps its env; --env restores that, too (except
+DATABASE_URL). --at 2026-12-18 means the last backup up to the end of that day. It is refused while
+a job runs.
+
+A new server: `homebase server add`, then `homebase backup restore APP --from root@old-server --yes`
+takes the backup from this Mac's copies and brings back files, database and env; `homebase deploy`
+in the project folder starts the app.
+
+`test` unpacks a backup into a temporary volume, runs SQLite's integrity check, loads the Postgres
+dump into a temporary database, and removes both. The server does this weekly for every app.
+
 ## Private apps
 
     [deploy]
@@ -243,6 +291,7 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     volumes = ["/data"]                   # persistent paths
     release = "npm run migrate"           # runs before traffic switches
     memory = "256m"                       # removing it removes the limit
+    backup = ["/data"]                    # what the nightly backup saves; [] = nothing
     public = false                        # private: no domain, only other apps reach it
     name = "my-api"                       # app name on the server, if not `name`
 
@@ -289,6 +338,7 @@ On your server:
     homebase db restore FILE --yes  replace the database (pg_dump -Fc or .sql); backup first
     homebase volume ls|push|pull    files in the app's volumes (see above)
     homebase job [run|logs|stop N]  scheduled jobs (see above)
+    homebase backup [ls|restore|test|key|off]   backups (see above)
     homebase destroy --yes          remove the app; KEEPS volumes, database, env
     homebase destroy --data --yes   also delete them (a final database backup is kept)
     homebase eject [--force]        write the generated Dockerfile + .dockerignore
@@ -333,7 +383,9 @@ yet because DNS does not point at the server), context (what went into the image
 `memory`), current and previous release, database, volumes, volume_prefix (set after a
 rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, database_bytes).
 Also private, and jobs: name, schedule, timezone, command, running, next, last (id, state, trigger,
-started, finished, exit_code, error). `server --json` lists the same per app.
+started, finished, exit_code, error), and backup: last, bytes, error, copied, copied_to, tested,
+warnings. `backup ls`: snapshots, newest first (id, app, kind, time, bytes, on_server,
+on_this_machine). `server --json` lists the same per app.
 `volume ls`: volumes, files (path, size, mtime, dir). `volume push`: dest, written, replaced,
 unchanged, bytes, restarted. `job`: jobs, each also with runs, newest first. `rename`: app, renamed_from, domain, aliases, url,
 volumes (docker names), database, project_file (homebase.toml if updated), dev_server.
@@ -360,6 +412,7 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     proxy_config_failed     5     the server's proxy rejected the route
     database_failed         5     database operation failed
     deploy_in_progress      5     another deploy, upload or job of the app runs; retry
+    backup_failed           5     a backup, its copy or its test failed; see logs
     job_failed              5     `job run --wait`: the job failed; see logs
     ssh_failed              6     `ssh user@host` must work without a password prompt
     server_not_found        7     no dev server here: run `homebase`, or pass -a NAME

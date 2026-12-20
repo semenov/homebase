@@ -99,7 +99,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), destroyCmd(), ejectCmd(), serverCmd(),
+		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(),
 		agentsCmd(), docsCmd(), version, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -170,6 +170,7 @@ func helpText() string {
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},
 		cmdDoc{"volume", "files in its volumes: push (before the first deploy too), ls, pull"},
 		cmdDoc{"job", "its scheduled jobs: results, run, logs, stop"},
+		cmdDoc{"backup", "nightly backups: now, ls, restore, test"},
 		cmdDoc{"destroy", "remove the app; its data is kept unless --data"},
 		cmdDoc{"eject", "write the generated Dockerfile into the project"},
 		cmdDoc{"server", "your server; `server add user@host` sets one up"},
@@ -272,6 +273,11 @@ func docsCmd() *cobra.Command {
 			} else {
 				line("persistent", "none; add volumes = [\"/data\"] under [deploy] if the app writes files or uses SQLite")
 			}
+			if d.Backup != nil && len(*d.Backup) > 0 {
+				line("backup", "%s, every night", strings.Join(*d.Backup, ", "))
+			} else if d.Backup == nil && len(d.Volumes) > 0 {
+				line("backup", "the volumes are NOT backed up; add backup = [\"%s\"] under [deploy] ([] if they can be rebuilt)", d.Volumes[0])
+			}
 			if d.Release != "" {
 				line("release cmd", "%s", d.Release)
 			}
@@ -315,6 +321,7 @@ type deployPlan struct {
 	Release  string       `json:"release,omitempty"`
 	Public   *bool        `json:"public,omitempty"`
 	Jobs     []proto.Job  `json:"jobs,omitempty"`
+	Backup   *[]string    `json:"backup,omitempty"`
 	Next     string       `json:"next"`
 }
 
@@ -353,7 +360,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 	}
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
-	p.Public, p.Jobs = d.Public, d.Jobs
+	p.Public, p.Jobs, p.Backup = d.Public, d.Jobs, d.Backup
 	p.Domain, p.Aliases, p.Volumes, p.Release = d.Domain, d.Aliases, d.Volumes, d.Release
 	plan, err := detect.Build(dir, d.Dockerfile, d.Start)
 	if err != nil {

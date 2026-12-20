@@ -86,3 +86,21 @@ func TestJobsAndPublic(t *testing.T) {
 		t.Errorf("homebase.toml:\n%s", b)
 	}
 }
+
+// backup = [] (nothing) must not turn into no line (not decided).
+func TestBackupRoundTrip(t *testing.T) {
+	for _, want := range []*[]string{nil, {}, {"/data"}} {
+		dir := t.TempDir()
+		if err := (&Project{Name: "x", Deploy: &Deploy{Port: 1, Backup: want}}).Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadProject(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := p.Deploy.Backup
+		if (got == nil) != (want == nil) || got != nil && len(*got) != len(*want) {
+			t.Errorf("wrote %v, read %v", want, got)
+		}
+	}
+}

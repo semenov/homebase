@@ -49,6 +49,9 @@ type Deploy struct {
 	Volumes    []string `toml:"volumes,omitempty"` // container paths that persist across deploys
 	Release    string   `toml:"release,omitempty"` // runs in the new image before traffic switches
 	Memory     string   `toml:"memory,omitempty"`  // memory limit like "256m"
+	// Backup lists the paths in volumes that the nightly backup saves. nil:
+	// not decided; empty: nothing.
+	Backup *[]string `toml:"backup"`
 	// Public = false: no domain and no proxy route, only other apps on the
 	// server reach it. nil keeps what the app is (a new one is public).
 	Public *bool       `toml:"public"`
@@ -57,7 +60,7 @@ type Deploy struct {
 
 func (d *Deploy) empty() bool {
 	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
-		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && d.Public == nil && len(d.Jobs) == 0
+		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && d.Public == nil && d.Backup == nil && len(d.Jobs) == 0
 }
 
 var nonShipName = regexp.MustCompile(`[^a-z0-9-]+`)

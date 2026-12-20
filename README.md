@@ -169,6 +169,31 @@ release's image and the app's env and volumes. A job never runs twice at once, a
 doesn't touch a running one. `homebase job` and `homebase status` show the last results and the
 next run; `homebase job run daily` runs it now, `homebase job logs daily` shows its output.
 
+### Backups
+
+```toml
+[deploy]
+backup = ["/data"]      # paths in volumes to save; leave out what can be rebuilt
+```
+
+Every night the server backs up each app: these files, its Postgres database, its env and
+homebase's record of it. `homebase backup` takes one now, and the first time also sets up this
+Mac to copy the backups every night over SSH into `~/Backups/homebase`. SQLite databases are
+copied with SQLite's backup function while the app runs.
+
+```sh
+homebase backup                                  # now, and copy it here
+homebase backup ls
+homebase backup restore my-app --at 2026-12-18 --yes
+homebase backup test my-app                      # unpack it somewhere else and check it
+homebase backup key                              # put this into your password manager
+```
+
+Backups are encrypted and only changes are stored (both by [restic](https://restic.net)). The last
+7 days, 4 weeks and 6 months are kept. `homebase status --prod` shows the last good backup and
+warns when it is more than 2 days old. A new server gets an app back from the Mac's copies with
+`homebase backup restore my-app --from root@old-server --yes`, then `homebase deploy`.
+
 ### Private apps
 
 With `public = false` under `[deploy]` an app gets no domain and no proxy route. Other apps on the
@@ -242,6 +267,7 @@ health = "/healthz"                # must answer before traffic switches (defaul
 volumes = ["/data"]                # persistent paths
 release = "npm run migrate"        # runs before traffic switches
 memory = "256m"                    # memory limit
+backup = ["/data"]                 # what the nightly backup saves from the volumes
 public = false                     # no domain: only other apps on the server reach it
 
 [[deploy.jobs]]
@@ -333,6 +359,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container (not redirects) |
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
 | `homebase volume ls\|push\|pull` | Files in the app's volumes; `push` works before the first deploy and resumes |
+| `homebase backup [ls\|restore\|test\|key\|off]` | Back up now and copy it to this Mac; list, restore and test backups |
 | `homebase job [run\|logs\|stop NAME]` | Scheduled jobs: results and next runs, run one now, its output |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |
@@ -373,7 +400,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
 | On the server | What |
 |---|---|
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase |
-| `/var/lib/ship/` | app state, env vars (mode 0600), database backups |
+| `/var/lib/ship/` | app state, env vars (mode 0600), database dumps, and in `backup/` the encrypted backups and their key |
 | `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
 

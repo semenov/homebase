@@ -28,6 +28,9 @@ type Job struct {
 	// KeepAlive restarts the job whenever it exits; otherwise it is only
 	// restarted after a crash (non-zero exit).
 	KeepAlive bool
+	// Hours makes it a job that runs at these hours of the day (or when the
+	// Mac wakes up after one), not all the time.
+	Hours []int
 }
 
 type Status struct {
@@ -87,6 +90,14 @@ func (j *Job) plist() []byte {
 	}
 	fmt.Fprintf(&b, "\t<key>StandardOutPath</key>\n\t<string>%s</string>\n", esc(j.LogPath))
 	fmt.Fprintf(&b, "\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n", esc(j.LogPath))
+	if len(j.Hours) > 0 {
+		b.WriteString("\t<key>StartCalendarInterval</key>\n\t<array>\n")
+		for _, h := range j.Hours {
+			fmt.Fprintf(&b, "\t\t<dict><key>Hour</key><integer>%d</integer><key>Minute</key><integer>0</integer></dict>\n", h)
+		}
+		b.WriteString("\t</array>\n</dict>\n</plist>\n")
+		return []byte(b.String())
+	}
 	b.WriteString("\t<key>RunAtLoad</key>\n\t<true/>\n")
 	if j.KeepAlive {
 		b.WriteString("\t<key>KeepAlive</key>\n\t<true/>\n")

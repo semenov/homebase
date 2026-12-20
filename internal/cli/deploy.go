@@ -168,6 +168,12 @@ func runDeploy(arg string, o deployOpts) error {
 		return err
 	}
 	args = append(args, "--jobs", string(jobs))
+	if d.Backup == nil {
+		args = append(args, "--backup", "null")
+	} else {
+		paths, _ := json.Marshal(append([]string{}, *d.Backup...))
+		args = append(args, "--backup", string(paths))
+	}
 	var res proto.DeployResult
 	if err := r.Agent(nil, &res, args...); err != nil {
 		return err
@@ -232,6 +238,18 @@ func runDeploy(arg string, o deployOpts) error {
 func checkDeploy(d *config.Deploy, domain string) error {
 	if d.Public != nil && !*d.Public && firstNonEmpty(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
+	}
+	if d.Backup != nil {
+		for _, p := range *d.Backup {
+			in := false
+			for _, v := range d.Volumes {
+				v, p := strings.TrimSuffix(v, "/"), strings.TrimSuffix(p, "/")
+				in = in || p == v || strings.HasPrefix(p, v+"/")
+			}
+			if !in {
+				return errf(CodeConfig, "only files in volumes outlive a deploy; list the folder in volumes, too", "backup path %q is not in one of the volumes under [deploy]", p)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for _, j := range d.Jobs {

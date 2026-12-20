@@ -50,6 +50,7 @@ func appStatus(a *proto.App) *proto.AppStatus {
 	st := &proto.AppStatus{App: *a, State: "stopped"}
 	st.Database, _ = loadDB(a.Name)
 	st.Jobs = jobStatuses(a, 0)
+	st.Backup = backupStatus(a)
 	if a.Current == nil {
 		return st
 	}
@@ -369,6 +370,9 @@ func cmdDestroy(args []string) (any, error) {
 	}
 	if err := os.RemoveAll(appDir(a.Name)); err != nil {
 		return nil, err
+	}
+	if backupsEnabled() { // its backups stay
+		updateBackupState(func(st *backupState) { delete(st.Apps, backupID(a)) })
 	}
 	return res, nil
 }

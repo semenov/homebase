@@ -137,7 +137,7 @@ func uninstallCmd() *cobra.Command {
 		Use:   "uninstall",
 		Short: "Stop everything homebase runs on this Mac (settings are kept)",
 		Long: `Stops and removes every launch agent homebase created on this Mac: all dev
-servers and the proxy. Settings and homebase.toml files stay, so
+servers, the proxy and the nightly copy of backups. Settings and homebase.toml files stay, so
 ` + "`homebase init`" + ` and ` + "`homebase`" + ` in each project bring everything back. Apps deployed
 to your server keep running. Run this before ` + "`brew uninstall homebase`" + `.`,
 		Args: cobra.NoArgs,
@@ -149,7 +149,7 @@ to your server keep running. Run this before ` + "`brew uninstall homebase`" + `
 			if err != nil {
 				return err
 			}
-			labels := []string{proxyLabel, tunnelLabel}
+			labels := []string{proxyLabel, tunnelLabel, backupLabel}
 			for _, n := range cfg.Names() {
 				labels = append(labels, serverLabelPrefix+n)
 			}

@@ -102,6 +102,22 @@ func Connect(target string) (*Remote, error) {
 	return r, nil
 }
 
+// connectAsIs connects without installing or updating shipd.
+func connectAsIs(target string) (*Remote, error) {
+	r := &Remote{Target: target}
+	var stderr bytes.Buffer
+	cmd := r.command("id -u")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, sshError(err, stderr.String())
+	}
+	if strings.TrimSpace(string(out)) != "0" {
+		r.sudo = "sudo -n "
+	}
+	return r, nil
+}
+
 // Agent runs a shipd command. Progress lines are forwarded to stderr; the
 // JSON result is decoded into out (if non-nil).
 func (r *Remote) Agent(stdin io.Reader, out any, args ...string) error {

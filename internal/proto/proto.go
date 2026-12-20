@@ -38,6 +38,7 @@ const (
 	CodeNotFound   = "app_not_found" // not deployed on the server
 	CodeNoPrevious = "no_previous_release"
 	CodeJob        = "job_failed"
+	CodeBackup     = "backup_failed"
 
 	CodeInternal = "internal"
 )
@@ -65,7 +66,7 @@ func ExitCode(code string) int {
 	case CodeBuild, CodeUpload:
 		return 4
 	case CodePortInUse, CodeStartFailed, CodeNotListening, CodeLaunchd,
-		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase, CodeJob:
+		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase, CodeJob, CodeBackup:
 		return 5
 	case CodeSSH:
 		return 6
@@ -107,12 +108,15 @@ type App struct {
 	Private bool `json:"private,omitempty"`
 	// Seeded is set when files were pushed to the volumes before the first
 	// release: docker then no longer gives them the owner the image wants.
-	Seeded     bool      `json:"seeded,omitempty"`
-	Jobs       []Job     `json:"jobs,omitempty"`
-	Current    *Release  `json:"current,omitempty"`
-	Previous   *Release  `json:"previous,omitempty"`
-	CertByShip bool      `json:"cert_by_ship,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Seeded bool `json:"seeded,omitempty"`
+	// BackupPaths are the container paths the nightly backup saves. null: not
+	// decided, which status points out when there are volumes; []: none.
+	BackupPaths []string  `json:"backup_paths"`
+	Jobs        []Job     `json:"jobs,omitempty"`
+	Current     *Release  `json:"current,omitempty"`
+	Previous    *Release  `json:"previous,omitempty"`
+	CertByShip  bool      `json:"cert_by_ship,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Job is a command that runs on a schedule in its own container, with the
@@ -209,6 +213,52 @@ type Backup struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// BackupStatus tells how an app's backups are doing.
+type BackupStatus struct {
+	Last     *time.Time `json:"last,omitempty"` // the last good one
+	Bytes    int64      `json:"bytes,omitempty"`
+	Error    string     `json:"error,omitempty"`     // why the newest attempt failed
+	Copied   *time.Time `json:"copied,omitempty"`    // the newest backup that is also on another machine
+	CopiedTo string     `json:"copied_to,omitempty"` // that machine
+	Tested   *time.Time `json:"tested,omitempty"`    // the last time one was unpacked and checked
+	Warnings []string   `json:"warnings,omitempty"`
+}
+
+// Snapshot is a backup of an app: files, database, env and homebase's record.
+type Snapshot struct {
+	ID       string    `json:"id"`
+	App      string    `json:"app"`
+	AppID    string    `json:"app_id"` // the app's first name; a rename keeps it
+	Kind     string    `json:"kind"`   // nightly | manual | safety (taken before a restore)
+	Time     time.Time `json:"time"`
+	Bytes    int64     `json:"bytes"`
+	OnServer bool      `json:"on_server"`
+	OnMac    bool      `json:"on_this_machine"`
+}
+
+// BackupInfo is what a machine needs to copy the server's backups.
+type BackupInfo struct {
+	Repo string `json:"repo"`
+	Key  string `json:"key"`
+}
+
+// BackupCopied reports which backups a machine has.
+type BackupCopied struct {
+	Machine string               `json:"machine"`
+	At      time.Time            `json:"at"`
+	Newest  map[string]time.Time `json:"newest"` // by app ID
+}
+
+// BackupCheck is the result of unpacking a backup and looking at its files.
+type BackupCheck struct {
+	App      string   `json:"app"`
+	Snapshot string   `json:"snapshot"`
+	Files    int      `json:"files"`
+	Bytes    int64    `json:"bytes"`
+	SQLite   []string `json:"sqlite,omitempty"` // databases that passed integrity_check
+	Tables   int      `json:"postgres_tables,omitempty"`
+}
+
 // Resources is a point-in-time snapshot of what an app uses.
 type Resources struct {
 	CPUPercent    float64 `json:"cpu_percent"`               // 100 = one full core
@@ -220,13 +270,14 @@ type Resources struct {
 
 type AppStatus struct {
 	App
-	Jobs      []JobStatus `json:"jobs,omitempty"` // instead of App's
-	Database  *Database   `json:"database,omitempty"`
-	Resources *Resources  `json:"resources,omitempty"`
-	OOMKills  int         `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
-	State     string      `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
-	Healthy   bool        `json:"healthy"`
-	Restarts  int         `json:"restarts"`
+	Jobs      []JobStatus   `json:"jobs,omitempty"` // instead of App's
+	Database  *Database     `json:"database,omitempty"`
+	Resources *Resources    `json:"resources,omitempty"`
+	Backup    *BackupStatus `json:"backup,omitempty"`
+	OOMKills  int           `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
+	State     string        `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
+	Healthy   bool          `json:"healthy"`
+	Restarts  int           `json:"restarts"`
 }
 
 type DeployResult struct {
