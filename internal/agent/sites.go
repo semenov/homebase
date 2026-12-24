@@ -284,13 +284,16 @@ func applyFiles(changes map[string][]byte, activate func() error) error {
 // lockProxy serializes changes to the proxy config, waiting for its turn. The
 // config is made from the records of all apps, so whoever changes a route holds
 // it until the app's record is saved: otherwise a deploy of another app in that
-// moment would write the old route back. The func releases it; calling it again
-// does nothing.
-func lockProxy() (func(), error) {
+// moment would write the old route back.
+func lockProxy() (func(), error) { return lockServer("proxy.lock") }
+
+// lockServer takes a lock shared by all apps on the server, waiting for its
+// turn. The func releases it; calling it again does nothing.
+func lockServer(file string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(stateDir, "proxy.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(stateDir, file), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

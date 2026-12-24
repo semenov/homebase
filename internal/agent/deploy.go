@@ -226,14 +226,9 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	if err := ensureNetwork(); err != nil {
 		return nil, err
 	}
-	hostPort, err := allocPort(a)
-	if err != nil {
-		return nil, err
-	}
 	rel := proto.Release{
 		ID:            time.Now().UTC().Format("20060102-150405"),
 		Image:         image,
-		HostPort:      hostPort,
 		ContainerPort: containerPort,
 		DeployedAt:    time.Now().UTC(),
 	}
@@ -255,6 +250,19 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		}
 	}
 
+	// after the release command: a long migration must not hold up other deploys
+	unlockPorts, err := lockPorts()
+	if err != nil {
+		pruneImages(a)
+		return nil, err
+	}
+	defer unlockPorts()
+	hostPort, err := allocPort(a)
+	if err != nil {
+		pruneImages(a)
+		return nil, err
+	}
+	rel.HostPort = hostPort
 	progress("Starting container %s (port %d → %d)", rel.Container, hostPort, containerPort)
 	args := []string{"--restart", "unless-stopped",
 		"--label", "ship.app=" + a.Name,
@@ -266,6 +274,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	}
 	args = append(args, containerEnv(a, envFile, containerPort)...)
 	out, err := startContainer(rel.Container, releaseOf(a), append(args, image)...)
+	unlockPorts()
 	if err != nil {
 		discard(a, rel.Container)
 		return nil, &proto.Error{Code: proto.CodeContainer, Message: "the container did not start", Logs: tail(out, 20)}
@@ -431,6 +440,13 @@ func ensureEnvFile(app string) (string, error) {
 	return path, nil
 }
 
+// lockPorts serializes picking a host port, waiting for its turn. A port is
+// taken only once the container has started, so the caller holds the lock from
+// allocPort until then: otherwise a deploy of another app in that moment would
+// pick the same port.
+func lockPorts() (func(), error) { return lockServer("ports.lock") }
+
+// allocPort picks a free host port. The caller holds lockPorts.
 func allocPort(a *proto.App) (int, error) {
 	used := map[int]bool{}
 	apps, _ := listApps()
