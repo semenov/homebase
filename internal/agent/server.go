@@ -83,7 +83,7 @@ func cmdSetup(args []string) (any, error) {
 		return nil, err
 	}
 	if cfg.proxy() == proxyCaddy {
-		if err := syncSites(); err != nil {
+		if err := syncSites(cfg); err != nil {
 			return nil, err
 		}
 	}

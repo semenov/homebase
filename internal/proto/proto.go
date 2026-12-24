@@ -92,9 +92,12 @@ type Release struct {
 }
 
 type App struct {
-	Name       string   `json:"name"`
-	Domain     string   `json:"domain"`
-	Aliases    []string `json:"aliases,omitempty"` // more domains served by the same container
+	Name    string   `json:"name"`
+	Domain  string   `json:"domain"`
+	Aliases []string `json:"aliases,omitempty"` // more domains served by the same container
+	// Paths are the only ones the app answers on its domains ("/pair", "/v1/*");
+	// other apps can have the rest. Empty: all that no other app claims.
+	Paths      []string `json:"paths,omitempty"`
 	URL        string   `json:"url"`
 	TLS        bool     `json:"tls"`
 	HealthPath string   `json:"health_path"`
@@ -268,28 +271,38 @@ type Resources struct {
 	DatabaseBytes int64   `json:"database_bytes,omitempty"`
 }
 
+// SharedApp is another app on one of an app's domains.
+type SharedApp struct {
+	App    string   `json:"app"`
+	Domain string   `json:"domain"`
+	Paths  []string `json:"paths,omitempty"` // empty: the ones no app claims
+}
+
 type AppStatus struct {
 	App
-	Jobs      []JobStatus   `json:"jobs,omitempty"` // instead of App's
-	Database  *Database     `json:"database,omitempty"`
-	Resources *Resources    `json:"resources,omitempty"`
-	Backup    *BackupStatus `json:"backup,omitempty"`
-	OOMKills  int           `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
-	State     string        `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
-	Healthy   bool          `json:"healthy"`
-	Restarts  int           `json:"restarts"`
+	SharedWith []SharedApp   `json:"shared_with,omitempty"` // the other apps on its domains
+	Jobs       []JobStatus   `json:"jobs,omitempty"`        // instead of App's
+	Database   *Database     `json:"database,omitempty"`
+	Resources  *Resources    `json:"resources,omitempty"`
+	Backup     *BackupStatus `json:"backup,omitempty"`
+	OOMKills   int           `json:"oom_kills,omitempty"` // out-of-memory kills since the current release started
+	State      string        `json:"state"`               // running | exited | restarting | stopped (no release, e.g. destroyed with data kept)
+	Healthy    bool          `json:"healthy"`
+	Restarts   int           `json:"restarts"`
 }
 
 type DeployResult struct {
-	App      string      `json:"app"`
-	Private  bool        `json:"private,omitempty"`
-	Jobs     []JobStatus `json:"jobs,omitempty"`
-	URL      string      `json:"url"`
-	Domain   string      `json:"domain"`
-	Aliases  []string    `json:"aliases,omitempty"`
-	TLS      bool        `json:"tls"`
-	Release  Release     `json:"release"`
-	Warnings []string    `json:"warnings,omitempty"`
+	App        string      `json:"app"`
+	Private    bool        `json:"private,omitempty"`
+	Jobs       []JobStatus `json:"jobs,omitempty"`
+	URL        string      `json:"url"`
+	Domain     string      `json:"domain"`
+	Aliases    []string    `json:"aliases,omitempty"`
+	Paths      []string    `json:"paths,omitempty"`
+	SharedWith []SharedApp `json:"shared_with,omitempty"`
+	TLS        bool        `json:"tls"`
+	Release    Release     `json:"release"`
+	Warnings   []string    `json:"warnings,omitempty"`
 }
 
 // RenameResult is what `shipd rename` returns.

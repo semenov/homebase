@@ -152,6 +152,7 @@ func prodHeadline(u *UI, st *proto.AppStatus) {
 func prodLines(u *UI, st *proto.AppStatus, server string) {
 	u.KV("URL", st.URL+privateNote(u, st.Private))
 	aliasLines(u, st.URL, st.Aliases)
+	pathLines(u, st.Paths, st.SharedWith)
 	if c := st.Current; c != nil {
 		u.KV("Release", c.ID+u.p.dim(" · deployed "+ago(c.DeployedAt)+" ago"))
 	}
@@ -203,6 +204,26 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 func aliasLines(u *UI, url string, aliases []string) {
 	for _, a := range aliases {
 		u.KV("Alias", aliasURL(url, a)+u.p.dim(" (same app)"))
+	}
+}
+
+// pathLines shows how an app shares its domains: its paths, and the other apps.
+func pathLines(u *UI, paths []string, others []proto.SharedApp) {
+	if len(paths) > 0 {
+		u.KV("Paths", strings.Join(paths, ", "))
+	} else if len(others) > 0 {
+		u.KV("Paths", "all that other apps on the domain don't take")
+	}
+	rest := false
+	for _, o := range others {
+		what := strings.Join(o.Paths, ", ")
+		if len(o.Paths) == 0 {
+			what, rest = "all other paths", true
+		}
+		u.KV("Shared", o.Domain+u.p.dim(" with "+o.App+": "+what))
+	}
+	if len(paths) > 0 && !rest {
+		u.KV("", u.p.dim("no app serves the other paths: they answer 404"))
 	}
 }
 
@@ -261,6 +282,7 @@ func prodRelease(agentCmd, verb string, timeout time.Duration) error {
 		u.OK("%s %s on prod", res.App, verb)
 		u.KV("URL", res.URL+privateNote(u, res.Private))
 		aliasLines(u, res.URL, res.Aliases)
+		pathLines(u, res.Paths, res.SharedWith)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		u.KV("Server", r.Target)
 	})
@@ -754,6 +776,9 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		}
 		if a.Private {
 			detail += " · private"
+		}
+		if len(a.Paths) > 0 {
+			detail += " · only " + strings.Join(a.Paths, ", ")
 		}
 		if a.Current != nil {
 			detail += " · " + ago(a.Current.DeployedAt) + " ago"

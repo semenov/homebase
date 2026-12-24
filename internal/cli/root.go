@@ -268,6 +268,9 @@ func docsCmd() *cobra.Command {
 			if len(d.Aliases) > 0 {
 				line("aliases", "%s (served too; `homebase alias rm` removes one)", strings.Join(d.Aliases, ", "))
 			}
+			if len(d.Paths) > 0 {
+				line("paths", "%s (other apps can serve the rest of the domain)", strings.Join(d.Paths, ", "))
+			}
 			if len(d.Volumes) > 0 {
 				line("persistent", "%s (DATA_DIR=%s)", strings.Join(d.Volumes, ", "), d.Volumes[0])
 			} else {
@@ -317,6 +320,7 @@ type deployPlan struct {
 	Problem  string       `json:"problem,omitempty"`
 	Domain   string       `json:"domain,omitempty"`
 	Aliases  []string     `json:"aliases,omitempty"`
+	Paths    []string     `json:"paths,omitempty"`
 	Volumes  []string     `json:"volumes,omitempty"`
 	Release  string       `json:"release,omitempty"`
 	Public   *bool        `json:"public,omitempty"`
@@ -360,6 +364,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 	}
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
+	p.Paths = d.Paths
 	p.Public, p.Jobs, p.Backup = d.Public, d.Jobs, d.Backup
 	p.Domain, p.Aliases, p.Volumes, p.Release = d.Domain, d.Aliases, d.Volumes, d.Release
 	plan, err := detect.Build(dir, d.Dockerfile, d.Start)

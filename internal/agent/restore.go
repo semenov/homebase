@@ -394,10 +394,10 @@ func (u *unpacked) record(name string) (*proto.App, error) {
 	if cfg, err := readServerConfig(); err == nil {
 		base = cfg.BaseDomain
 	}
-	if u.BaseDomain != base && a.Domain == u.App+"."+u.BaseDomain || a.Domain != "" && domainOwner(a.Domain, name) != nil {
+	if u.BaseDomain != base && a.Domain == u.App+"."+u.BaseDomain || a.Domain != "" && checkDomainFree(&a, a.Domain) != nil {
 		a.Domain, a.URL = "", ""
 	}
-	a.Aliases = slices.DeleteFunc(a.Aliases, func(d string) bool { return domainOwner(d, name) != nil })
+	a.Aliases = slices.DeleteFunc(a.Aliases, func(d string) bool { return checkDomainFree(&a, d) != nil })
 	return &a, nil
 }
 

@@ -110,6 +110,52 @@ func runDeploy(arg string, o deployOpts) error {
 	}
 	tag := fmt.Sprintf("ship/%s:%s", name, time.Now().UTC().Format("20060102-150405"))
 
+	args := []string{"deploy", "--app", name, "--image", tag, "--port", strconv.Itoa(port),
+		"--timeout", o.timeout.String()}
+	if ip := PublicIP(server); ip != "" {
+		args = append(args, "--ip", ip)
+	}
+	if v := firstNonEmpty(o.domain, d.Domain); v != "" {
+		args = append(args, "--domain", v)
+	}
+	if v := firstNonEmpty(o.health, d.Health); v != "" {
+		args = append(args, "--health", v)
+	}
+	for _, v := range append(d.Volumes, o.volumes...) {
+		args = append(args, "--volume", v)
+	}
+	for _, v := range d.Aliases {
+		args = append(args, "--alias", v)
+	}
+	// like the memory limit: no paths means the whole domain
+	paths, _ := json.Marshal(append([]string{}, d.Paths...))
+	args = append(args, "--paths", string(paths))
+	if v := firstNonEmpty(o.release, d.Release); v != "" {
+		args = append(args, "--release-cmd", v)
+	}
+	// homebase.toml is the source of truth for the limit: no value removes it
+	args = append(args, "--memory", firstNonEmpty(o.memory, d.Memory, "none"))
+	if d.Public != nil {
+		args = append(args, "--public", strconv.FormatBool(*d.Public))
+	}
+	// the jobs too: one that is no longer in the file is removed
+	jobs, err := json.Marshal(append([]proto.Job{}, d.Jobs...))
+	if err != nil {
+		return err
+	}
+	args = append(args, "--jobs", string(jobs))
+	if d.Backup == nil {
+		args = append(args, "--backup", "null")
+	} else {
+		paths, _ := json.Marshal(append([]string{}, *d.Backup...))
+		args = append(args, "--backup", string(paths))
+	}
+	// what only the server knows, e.g. that another app has the domain or a path:
+	// also before the build
+	if err := r.Agent(nil, nil, append(args, "--check")...); err != nil {
+		return err
+	}
+
 	remote := o.remoteBuild || d.Build == "remote"
 	if !remote && exec.Command("docker", "info").Run() != nil {
 		detail("Docker is not running on this machine, building on the server instead")
@@ -137,43 +183,6 @@ func runDeploy(arg string, o deployOpts) error {
 	}
 
 	step("Releasing")
-	args := []string{"deploy", "--app", name, "--image", tag, "--port", strconv.Itoa(port),
-		"--timeout", o.timeout.String()}
-	if ip := PublicIP(server); ip != "" {
-		args = append(args, "--ip", ip)
-	}
-	if v := firstNonEmpty(o.domain, d.Domain); v != "" {
-		args = append(args, "--domain", v)
-	}
-	if v := firstNonEmpty(o.health, d.Health); v != "" {
-		args = append(args, "--health", v)
-	}
-	for _, v := range append(d.Volumes, o.volumes...) {
-		args = append(args, "--volume", v)
-	}
-	for _, v := range d.Aliases {
-		args = append(args, "--alias", v)
-	}
-	if v := firstNonEmpty(o.release, d.Release); v != "" {
-		args = append(args, "--release-cmd", v)
-	}
-	// homebase.toml is the source of truth for the limit: no value removes it
-	args = append(args, "--memory", firstNonEmpty(o.memory, d.Memory, "none"))
-	if d.Public != nil {
-		args = append(args, "--public", strconv.FormatBool(*d.Public))
-	}
-	// the jobs too: one that is no longer in the file is removed
-	jobs, err := json.Marshal(append([]proto.Job{}, d.Jobs...))
-	if err != nil {
-		return err
-	}
-	args = append(args, "--jobs", string(jobs))
-	if d.Backup == nil {
-		args = append(args, "--backup", "null")
-	} else {
-		paths, _ := json.Marshal(append([]string{}, *d.Backup...))
-		args = append(args, "--backup", string(paths))
-	}
 	var res proto.DeployResult
 	if err := r.Agent(nil, &res, args...); err != nil {
 		return err
@@ -220,6 +229,7 @@ func runDeploy(arg string, o deployOpts) error {
 		u.OK("%s is live", res.App)
 		u.KV("URL", res.URL+privateNote(u, res.Private))
 		aliasLines(u, res.URL, res.Aliases)
+		pathLines(u, res.Paths, res.SharedWith)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		jobLines(u, res.Jobs)
 		u.KV("Server", server)
@@ -236,6 +246,12 @@ func runDeploy(arg string, o deployOpts) error {
 
 // checkDeploy finds mistakes in the [deploy] table.
 func checkDeploy(d *config.Deploy, domain string) error {
+	if _, err := proto.CleanPaths(d.Paths); err != nil {
+		return err
+	}
+	if d.Public != nil && !*d.Public && len(d.Paths) > 0 {
+		return errf(CodeConfig, "remove paths, or public = false", "an app with public = false has no domain to share")
+	}
 	if d.Public != nil && !*d.Public && firstNonEmpty(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
 	}

@@ -9,15 +9,17 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/semenov/homebase/internal/proto"
 )
 
-func siteConfPath(cfg *serverConfig, app string) string {
-	return filepath.Join(cfg.NginxDir, "ship-"+app+".conf")
+func siteConfPath(cfg *serverConfig, file string) string {
+	return filepath.Join(cfg.NginxDir, "ship-"+file+".conf")
 }
 
 func certPaths(domain string) (fullchain, key string) {
@@ -32,11 +34,15 @@ func haveCert(domain string) bool {
 	return err1 == nil && err2 == nil
 }
 
-var siteTmpl = template.Must(template.New("site").Parse(`# managed by ship: app {{.App}} (do not edit, rewritten on every deploy)
+var siteTmpl = template.Must(template.New("site").Parse(`# managed by ship: {{.What}} (do not edit, rewritten on every deploy)
 {{define "proxy"}}
     client_max_body_size 100m;
+{{- range .Locations}}
 
-    location / {
+    location {{.Match}} {
+{{- if not .Port}}
+        return 404;
+{{- else}}
         proxy_pass http://127.0.0.1:{{.Port}};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -47,7 +53,9 @@ var siteTmpl = template.Must(template.New("site").Parse(`# managed by ship: app 
         proxy_set_header Connection $ship_connection_upgrade;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+{{- end}}
     }
+{{- end}}
 {{- end}}
 server {
 {{- range .HTTPListen}}
@@ -55,7 +63,7 @@ server {
 {{- end}}
     server_name {{.Names}};
 
-    location /.well-known/acme-challenge/ {
+    location {{if .Shared}}^~ {{end}}/.well-known/acme-challenge/ {
         root {{.Webroot}};
     }
 {{- if .TLS}}
@@ -85,49 +93,107 @@ server {
 {{- end}}
 `))
 
-// renderSite is the app's server blocks for its domain and aliases. With
-// tls they use one certificate, named after the domain.
-func renderSite(cfg *serverConfig, a *proto.App, port int, tls bool) []byte {
-	full, key := certPaths(a.Domain)
+type nginxLocation struct {
+	Match string
+	Port  int // 0: not found
+}
+
+// nginxLocations are the locations of a site. nginx tries exact ones first and
+// then regular expressions in order, like site.routes; a plain "location /v1/"
+// would answer /v1 with a redirect.
+func nginxLocations(s site) []nginxLocation {
+	var out []nginxLocation
+	for _, r := range s.routes {
+		for _, p := range r.paths {
+			match := "= " + p
+			if isPrefix(p) {
+				match = "~ ^" + regexp.QuoteMeta(strings.TrimSuffix(p, "*"))
+			}
+			out = append(out, nginxLocation{match, r.port})
+		}
+	}
+	last := nginxLocation{Match: "/"}
+	if r := s.rest(); r != nil {
+		last.Port = r.port
+	}
+	return append(out, last)
+}
+
+// renderSite is a site's server blocks. cert is the name of its certificate,
+// "" for plain http.
+func renderSite(cfg *serverConfig, s site, cert string) []byte {
+	full, key := certPaths(cert)
+	what := "app " + s.file
+	if s.shared {
+		what = "domain " + s.names[0] + ", split by path"
+	}
 	var b bytes.Buffer
 	siteTmpl.Execute(&b, map[string]any{
-		"App": a.Name, "Names": strings.Join(siteNames(a), " "), "Port": port, "TLS": tls,
+		"What": what, "Shared": s.shared, "Names": strings.Join(s.names, " "), "Locations": nginxLocations(s), "TLS": cert != "",
 		"HTTPListen": cfg.HTTPListen, "SSLListen": cfg.SSLListen, "SSLOptions": cfg.SSLOptions,
 		"Webroot": acmeWebroot, "Fullchain": full, "Key": key,
 	})
 	return b.Bytes()
 }
 
+// siteCert picks a site's certificate: the one named after its first name, or
+// one an app on it already has, e.g. when the domain becomes shared. It returns
+// "" if there is none, and whether the certificate covers all names.
+func siteCert(s site) (cert string, covers bool) {
+	candidates := []string{s.names[0]}
+	for _, r := range s.routes {
+		candidates = append(candidates, r.app.Domain)
+	}
+	for _, c := range candidates {
+		if certCovers(c, s.names) {
+			return c, true
+		}
+	}
+	if haveCert(s.names[0]) {
+		return s.names[0], false
+	}
+	for _, c := range candidates {
+		if certCovers(c, s.names[:1]) {
+			return c, false
+		}
+	}
+	return "", false
+}
+
 // applyNginx writes a config file, validates the whole nginx config and reloads.
 // If validation fails the previous file (or its absence) is restored, so a bad
 // ship config can never take down the other sites on the server.
 func applyNginx(path string, content []byte) error {
-	prev, prevErr := os.ReadFile(path)
-	if prevErr == nil && bytes.Equal(prev, content) {
+	if prev, err := os.ReadFile(path); err == nil && bytes.Equal(prev, content) {
 		return nil
 	}
-	if err := writeFileAtomic(path, content, 0o644); err != nil {
-		return err
-	}
+	return applyFiles(map[string][]byte{path: content}, activateNginx)
+}
+
+func activateNginx() error {
 	if out, err := combined("nginx", "-t"); err != nil {
-		if prevErr == nil {
-			writeFileAtomic(path, prev, 0o644)
-		} else {
-			os.Remove(path)
-		}
 		return &proto.Error{Code: proto.CodeProxy, Message: "nginx rejected the generated config; previous config restored", Logs: tail(out, 20)}
 	}
 	return reloadNginx()
 }
 
-func removeNginx(path string) error {
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+// applyNginxSites writes the sites of the changed app and of the apps that
+// share, or shared, a domain with it.
+func applyNginxSites(cfg *serverConfig, sites []site, changed *proto.App, gone []string) error {
+	related := []*proto.App{changed}
+	for _, name := range append([]string{changed.Name}, gone...) {
+		if was, err := loadApp(name); err == nil {
+			related = append(related, was)
 		}
-		return err
 	}
-	return reloadNginx()
+	touch := func(a *proto.App) bool {
+		return slices.ContainsFunc(related, func(r *proto.App) bool { return a.Name == r.Name || onSameDomain(a, r) })
+	}
+	render := func(s site) []byte {
+		cert, _ := siteCert(s)
+		return renderSite(cfg, s, cert)
+	}
+	return applyFiles(siteChanges(sites, gone, func(f string) string { return siteConfPath(cfg, f) }, render, touch), activateNginx)
 }
 
 func reloadNginx() error {
@@ -137,78 +203,94 @@ func reloadNginx() error {
 			return &proto.Error{Code: proto.CodeProxy, Message: fmt.Sprintf("nginx reload failed: %v", err2), Logs: tail(out+out2, 20)}
 		}
 	}
+	// the reload is only a signal: for a moment the old workers still take
+	// requests, for a container that is stopped next
+	time.Sleep(time.Second)
 	return nil
 }
 
-// nginxRoute points the app's domain and aliases at hostPort, obtaining a
-// certificate for them with certbot if needed. TLS problems are warnings, not
-// failures: the app stays reachable over http.
-func nginxRoute(cfg *serverConfig, a *proto.App, hostPort int) ([]string, error) {
-	path := siteConfPath(cfg, a.Name)
-	names := siteNames(a)
-	var warnings []string
-	a.TLS = certCovers(a.Domain, names)
-	if !a.TLS {
-		// every name must be served before certbot's http challenge; with a
-		// certificate that lacks a new alias, keep https for the others
-		had := haveCert(a.Domain)
-		progress("Configuring nginx for %s://%s", map[bool]string{true: "https", false: "http"}[had], strings.Join(names, ", "))
-		if err := applyNginx(path, renderSite(cfg, a, hostPort, had)); err != nil {
-			return nil, err
-		}
-		var reachable []string
-		for _, d := range names {
-			if ok, why := dnsPointsHere(d, cfg.PublicIP); ok {
-				reachable = append(reachable, d)
-			} else {
-				warnings = append(warnings, fmt.Sprintf("no TLS for %s: %s; add an A record %s → %s and redeploy", d, why, d, cfg.PublicIP))
-			}
-		}
-		if len(reachable) > 0 && reachable[0] == a.Domain {
-			progress("Requesting TLS certificate for %s", strings.Join(reachable, ", "))
-			if err := obtainCert(a.Domain, reachable); err != nil {
-				warnings = append(warnings, "no TLS: certbot failed: "+err.Error())
-			} else {
-				a.TLS, a.CertByShip = true, true
-			}
-		}
-		if !a.TLS && had {
+// nginxURL sets a.TLS and a.URL by the certificates there are.
+func nginxURL(a *proto.App) {
+	a.TLS = false
+	sites, _ := nginxSites(a)
+	for _, s := range sites {
+		if cert, _ := siteCert(s); s.names[0] == a.Domain && cert != "" {
 			a.TLS = true
-			warnings = append(warnings, "the certificate of "+a.Domain+" does not cover all aliases")
-		}
-	}
-	if a.TLS {
-		progress("Configuring nginx for https://%s", strings.Join(names, ", "))
-		if err := applyNginx(path, renderSite(cfg, a, hostPort, true)); err != nil {
-			return nil, err
 		}
 	}
 	a.URL = "http://" + a.Domain
 	if a.TLS {
 		a.URL = "https://" + a.Domain
 	}
-	return warnings, nil
 }
 
-// nginxRename moves the app's server blocks from the old name's file to n's.
-// The new domain needs a certificate first, so unlike with Caddy, https on
-// the old domain can pause while certbot runs.
-func nginxRename(cfg *serverConfig, oldName string, n *proto.App) ([]string, error) {
-	oldPath := siteConfPath(cfg, oldName)
-	oldContent, oldErr := os.ReadFile(oldPath)
-	if oldErr == nil {
-		if err := os.Remove(oldPath); err != nil {
-			return nil, err
+// nginxSites are the sites a is on.
+func nginxSites(a *proto.App) ([]site, error) {
+	apps, err := routedApps(a.Name)
+	if err != nil {
+		return nil, err
+	}
+	if a.Current == nil { // being routed for the first time
+		c := *a
+		c.Current = &proto.Release{}
+		a = &c
+	}
+	sites, err := planSites(append(apps, a))
+	return slices.DeleteFunc(sites, func(s site) bool { return !s.has(a.Name) }), err
+}
+
+// nginxTLS obtains the certificates a's sites lack with certbot. The sites are
+// already served over http, which certbot's challenge needs. Problems are
+// warnings, not failures: the app stays reachable over http.
+func nginxTLS(cfg *serverConfig, a *proto.App) []string {
+	sites, err := nginxSites(a)
+	if err != nil {
+		return []string{"no TLS: " + err.Error()}
+	}
+	var warnings []string
+	obtained := false
+	for _, s := range sites {
+		cert, covers := siteCert(s)
+		if covers {
+			continue
+		}
+		name := s.names[0]
+		var reachable []string
+		for _, d := range s.names {
+			if ok, why := dnsPointsHere(d, cfg.PublicIP); ok {
+				reachable = append(reachable, d)
+			} else {
+				warnings = append(warnings, fmt.Sprintf("no TLS for %s: %s; add an A record %s → %s and redeploy", d, why, d, cfg.PublicIP))
+			}
+		}
+		if len(reachable) > 0 && reachable[0] == name {
+			progress("Requesting TLS certificate for %s", strings.Join(reachable, ", "))
+			if err := obtainCert(name, reachable); err != nil {
+				warnings = append(warnings, "no TLS: certbot failed: "+err.Error())
+			} else {
+				obtained = true
+				a.CertByShip = a.CertByShip || name == a.Domain
+				continue
+			}
+		}
+		if cert != "" {
+			warnings = append(warnings, "the certificate of "+cert+" does not cover all aliases")
 		}
 	}
-	n.CertByShip = false
-	warnings, err := nginxRoute(cfg, n, n.Current.HostPort)
-	if err != nil && oldErr == nil {
-		os.Remove(siteConfPath(cfg, n.Name))
-		writeFileAtomic(oldPath, oldContent, 0o644)
-		reloadNginx()
+	if obtained {
+		if err := func() error {
+			unlock, err := lockProxy()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			return route(cfg, a, a.Current.HostPort)
+		}(); err != nil {
+			warnings = append(warnings, "no TLS: "+err.Error())
+		}
 	}
-	return warnings, err
+	nginxURL(a)
+	return warnings
 }
 
 // certCovers reports whether the certificate named domain is valid for every name.
@@ -272,13 +354,19 @@ func obtainCert(domain string, names []string) error {
 	return nil
 }
 
-func nginxUnroute(cfg *serverConfig, a *proto.App) error {
-	if err := removeNginx(siteConfPath(cfg, a.Name)); err != nil {
-		return err
+// nginxDropCert deletes the certificate homebase got for an app that is gone,
+// unless another app on the same domain still uses it.
+func nginxDropCert(cfg *serverConfig, a *proto.App) {
+	if !a.CertByShip {
+		return
 	}
-	if a.CertByShip {
-		progress("Deleting certificate for %s", a.Domain)
-		combined("certbot", "delete", "--cert-name", a.Domain, "--non-interactive")
+	full, _ := certPaths(a.Domain)
+	confs, _ := filepath.Glob(filepath.Join(cfg.NginxDir, "*"))
+	for _, f := range confs {
+		if b, err := os.ReadFile(f); err == nil && bytes.Contains(b, []byte(full)) {
+			return
+		}
 	}
-	return nil
+	progress("Deleting certificate for %s", a.Domain)
+	combined("certbot", "delete", "--cert-name", a.Domain, "--non-interactive")
 }

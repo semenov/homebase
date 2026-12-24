@@ -23,16 +23,39 @@ const (
 	caddyImport  = "import " + caddyShipDir + "/*.caddy"
 )
 
-func caddyConfPath(app string) string {
-	return filepath.Join(caddyShipDir, app+".caddy")
+func caddyConfPath(file string) string {
+	return filepath.Join(caddyShipDir, file+".caddy")
 }
 
-// renderCaddySite is the app's site: one block for its domain and aliases,
+// renderCaddySite is one site block. An app's own has its domain and aliases,
 // so Caddy gets a certificate for each name (or uses a wildcard one that
-// covers it) and every name reaches the same container.
-func renderCaddySite(a *proto.App, port int) []byte {
-	return []byte(fmt.Sprintf("# managed by homebase: app %s (do not edit, rewritten on every deploy)\n%s {\n%s}\n",
-		a.Name, strings.Join(siteNames(a), ", "), reverseProxy(port)))
+// covers it) and every name reaches the same container. A shared domain's sends
+// each app its paths; they reach it unchanged.
+func renderCaddySite(s site) []byte {
+	if !s.shared {
+		return []byte(fmt.Sprintf("# managed by homebase: app %s (do not edit, rewritten on every deploy)\n%s {\n%s}\n",
+			s.file, strings.Join(s.names, ", "), reverseProxy(s.routes[0].port)))
+	}
+	indent := func(s string) string {
+		return "\t\t" + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n\t\t") + "\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# managed by homebase: domain %s, split by path (do not edit, rewritten on every deploy)\n%s {\n", s.names[0], strings.Join(s.names, ", "))
+	b.WriteString("\troute {\n") // keeps the order below; Caddy would sort handles its own way
+	for i, r := range s.routes {
+		if r.paths == nil {
+			continue
+		}
+		matcher := fmt.Sprintf("@%s_%d", r.app.Name, i+1)
+		fmt.Fprintf(&b, "\t\t%s path %s\n\t\thandle %s {\n%s\t\t}\n", matcher, strings.Join(r.paths, " "), matcher, indent(reverseProxy(r.port)))
+	}
+	if r := s.rest(); r != nil {
+		fmt.Fprintf(&b, "\t\t# everything else: %s\n\t\thandle {\n%s\t\t}\n", r.app.Name, indent(reverseProxy(r.port)))
+	} else {
+		b.WriteString("\t\thandle {\n\t\t\trespond \"Not found\" 404\n\t\t}\n")
+	}
+	b.WriteString("\t}\n}\n")
+	return []byte(b.String())
 }
 
 // streamCloseDelay keeps WebSockets and other streams open across a config
@@ -68,49 +91,46 @@ func caddyAtLeast(major, minor int) bool {
 	return caddyMajor > major || caddyMajor == major && caddyMinor >= minor
 }
 
-// refreshSites rewrites the files of the other apps when the way homebase
-// renders them changed (e.g. after an update), so that every
-// site gets the current settings with the next reload. It returns the
-// previous contents, to restore them if Caddy rejects the config.
-func refreshSites(skip string) map[string][]byte {
-	want := map[string][]byte{}
-	apps, _ := listApps()
-	for _, a := range apps {
-		if a.Current != nil && a.Domain != "" {
-			want[caddyConfPath(a.Name)] = renderCaddySite(a, a.Current.HostPort)
+// applyCaddySites brings the site files up to date with one reload: those of
+// the changed app, and those of the other apps when the way homebase renders
+// them changed (e.g. after an update).
+func applyCaddySites(sites []site, changed *proto.App, gone []string) error {
+	routed := func(a *proto.App) bool {
+		if changed != nil && (a.Name == changed.Name || onSameDomain(a, changed)) {
+			return true
 		}
+		// other apps only if they are routed now
+		for _, f := range append([]string{a.Name}, sharedFiles(a)...) {
+			if _, err := os.Stat(caddyConfPath(f)); err == nil {
+				return true
+			}
+		}
+		return false
 	}
-	prev := map[string][]byte{}
-	for path, content := range want {
-		old, err := os.ReadFile(path)
-		if path == skip || err != nil || bytes.Equal(old, content) {
-			continue // only sites that are routed now
-		}
-		if writeFileAtomic(path, content, 0o644) == nil {
-			prev[path] = old
-		}
-	}
-	return prev
+	return applyFiles(siteChanges(sites, gone, caddyConfPath, renderCaddySite, routed), reloadCaddy)
 }
 
-// syncSites applies refreshSites with one reload.
-func syncSites() error {
-	prev := refreshSites("")
-	if len(prev) == 0 {
-		return nil
+// sharedFiles are the names of the files a's domains have when shared.
+func sharedFiles(a *proto.App) []string {
+	files := siteNames(a)
+	for i, d := range files {
+		files[i] = sharedPrefix + d
 	}
-	progress("Updating the proxy config of %d sites", len(prev))
-	if err := reloadCaddy(); err != nil {
-		restore(prev)
+	return files
+}
+
+// syncSites brings every site up to date.
+func syncSites(cfg *serverConfig) error {
+	unlock, err := lockProxy()
+	if err != nil {
 		return err
 	}
-	return nil
-}
-
-func restore(prev map[string][]byte) {
-	for path, b := range prev {
-		writeFileAtomic(path, b, 0o644)
+	defer unlock()
+	apps, err := routedApps()
+	if err != nil {
+		return err
 	}
+	return applySites(cfg, apps, nil, nil)
 }
 
 // ensureCaddyfile makes the main Caddyfile import ship's per-app files. A stock
@@ -140,47 +160,10 @@ func ensureCaddyfile() error {
 // atomically; if it is rejected the old config keeps running and the file is
 // restored, so a bad route never affects other sites.
 func applyCaddy(path string, content []byte) error {
-	prev, prevErr := os.ReadFile(path)
-	if prevErr == nil && bytes.Equal(prev, content) {
+	if prev, err := os.ReadFile(path); err == nil && bytes.Equal(prev, content) {
 		return nil
 	}
-	if err := writeFileAtomic(path, content, 0o644); err != nil {
-		return err
-	}
-	if err := reloadCaddy(); err != nil {
-		if prevErr == nil {
-			writeFileAtomic(path, prev, 0o644)
-		} else {
-			os.Remove(path)
-		}
-		return err
-	}
-	return nil
-}
-
-// applySites is applyCaddy that also brings the other sites up to date in the
-// same reload.
-func applySites(path string, content []byte) error {
-	prev := refreshSites(path)
-	cur, err := os.ReadFile(path)
-	if err == nil && bytes.Equal(cur, content) {
-		if len(prev) == 0 {
-			return nil
-		}
-		if err := reloadCaddy(); err != nil {
-			restore(prev)
-			return err
-		}
-		return nil
-	}
-	if err := applyCaddy(path, content); err != nil {
-		restore(prev)
-		if len(prev) > 0 {
-			reloadCaddy()
-		}
-		return err
-	}
-	return nil
+	return applyFiles(map[string][]byte{path: content}, reloadCaddy)
 }
 
 func reloadCaddy() error {
@@ -189,51 +172,6 @@ func reloadCaddy() error {
 		return &proto.Error{Code: proto.CodeProxy, Message: "caddy rejected the config; previous config restored", Logs: tail(out, 20)}
 	}
 	return nil
-}
-
-func caddyRoute(cfg *serverConfig, a *proto.App, hostPort int) ([]string, error) {
-	if err := ensureCaddyfile(); err != nil {
-		return nil, err
-	}
-	progress("Routing https://%s → 127.0.0.1:%d", strings.Join(siteNames(a), ", https://"), hostPort)
-	if err := applySites(caddyConfPath(a.Name), renderCaddySite(a, hostPort)); err != nil {
-		return nil, err
-	}
-	return caddyTLS(cfg, a), nil
-}
-
-// caddyRename moves the app's site from the old name's file to n's in one
-// reload: two files claiming the same domain would be rejected.
-func caddyRename(cfg *serverConfig, oldName string, n *proto.App) ([]string, error) {
-	if err := ensureCaddyfile(); err != nil {
-		return nil, err
-	}
-	oldPath, newPath := caddyConfPath(oldName), caddyConfPath(n.Name)
-	oldContent, oldErr := os.ReadFile(oldPath)
-	if oldErr == nil {
-		if err := os.Remove(oldPath); err != nil {
-			return nil, err
-		}
-	}
-	prev := refreshSites(newPath) // the old app's file is gone, so it is skipped
-	cur, curErr := os.ReadFile(newPath)
-	err := writeFileAtomic(newPath, renderCaddySite(n, n.Current.HostPort), 0o644)
-	if err == nil {
-		err = reloadCaddy()
-	}
-	if err != nil {
-		restore(prev)
-		if curErr == nil {
-			writeFileAtomic(newPath, cur, 0o644)
-		} else {
-			os.Remove(newPath)
-		}
-		if oldErr == nil {
-			writeFileAtomic(oldPath, oldContent, 0o644)
-		}
-		return nil, err
-	}
-	return caddyTLS(cfg, n), nil
 }
 
 // caddyTLS sets a.URL and a.TLS, waiting up to a minute for certificates
@@ -282,17 +220,6 @@ func haveValidTLS(domain string, timeout time.Duration) bool {
 	}
 	conn.Close()
 	return true
-}
-
-func caddyUnroute(a *proto.App) error {
-	path := caddyConfPath(a.Name)
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	return reloadCaddy()
 }
 
 // removeNginxShipConfs deletes nginx configs written by ship (after switching to Caddy).

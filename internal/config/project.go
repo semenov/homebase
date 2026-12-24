@@ -41,6 +41,7 @@ type Deploy struct {
 	Server     string   `toml:"server,omitempty"` // ssh target, user@host
 	Domain     string   `toml:"domain,omitempty"`
 	Aliases    []string `toml:"aliases,omitempty"` // more domains served by the same app; `homebase alias rm` removes one
+	Paths      []string `toml:"paths,omitempty"`   // the only paths it answers on its domains; other apps can have the rest
 	Port       int      `toml:"port,omitzero"`     // port the app listens on in the container
 	Health     string   `toml:"health,omitempty"`  // must answer non-5xx before traffic switches
 	Start      string   `toml:"start,omitempty"`   // start command when there is no Dockerfile
@@ -59,7 +60,7 @@ type Deploy struct {
 }
 
 func (d *Deploy) empty() bool {
-	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
+	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && len(d.Paths) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
 		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && d.Public == nil && d.Backup == nil && len(d.Jobs) == 0
 }
 

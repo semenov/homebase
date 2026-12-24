@@ -37,6 +37,9 @@ func dropShares() {
 	}
 	progress("Removing the shares of older homebase versions")
 	if cfg, err := loadServer(""); err == nil {
+		if unlock, err := lockProxy(); err == nil {
+			defer unlock()
+		}
 		entries, _ := os.ReadDir(sharesDir)
 		for _, e := range entries {
 			var sh struct {

@@ -246,7 +246,8 @@ the server (a *.domain record covers <anything>.domain).
 `alias add`/`rm` apply at once with a proxy reload (the app is not restarted) and update
 `aliases` under [deploy] in homebase.toml. Deploys add the aliases listed there but never
 remove one: removing a line from the file does nothing on the server, only `alias rm` does,
-so clients on an alias don't break by accident. A domain belongs to one app at a time.
+so clients on an alias don't break by accident. A domain belongs to one app at a time, unless
+its apps split it by path (below).
 
     homebase rename NEW-NAME [--domain D] [--no-alias]    (-a OLD for another app)
 
@@ -261,6 +262,32 @@ new app can be deployed under the old name while they do (error `config`), so a 
 checkout that still says the old name fails instead of starting an empty app. Run it in
 the project folder so homebase.toml is updated, commit the file, and switch clients to the
 new domain before `homebase alias rm <old domain>`.
+
+## Two apps on one domain
+
+    [deploy]
+    domain = "chat.example.com"
+    paths = ["/v1/*", "/pair", "/healthz"]
+
+The app answers only these paths on its domain (and aliases). Another app with the same `domain`
+and no `paths` gets all other paths, e.g. a website beside a WebSocket server; more apps with
+`paths` of their own can join. "/pair" is exactly that path; "/v1/*" is everything under /v1/,
+but not /v1 itself. Case doesn't matter with Caddy; nginx compares it. The path reaches the app
+unchanged. If paths overlap ("/v1/*" and "/v1/files/*"), the more specific one wins.
+
+- Each app has its own releases, health check (`health` is asked in its container directly, so it
+  needn't be in `paths`), env, volumes and jobs. Deploy, rollback, restart, destroy or a crash of
+  one doesn't affect the other's paths or open WebSockets.
+- Paths that no app serves answer 404, e.g. when the website isn't deployed (yet).
+- The same path in two apps, or two apps without `paths` on one domain, is an error (`config`)
+  before the image is built, naming the other app.
+- The file decides on every deploy: without `paths` the app wants the whole domain again.
+- `status --prod` shows `paths` and `shared_with`.
+
+To split the domain of a running app: 1. add `paths` to it and deploy it (same volumes, domain and
+aliases; its clients reconnect once, as with any deploy); 2. deploy the other app with the same
+`domain`. The other way round is refused, since the first app still has the whole domain. Between the
+two steps the remaining paths answer 404.
 
 ## Showing a project to others
 
@@ -283,6 +310,7 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     server = "root@1.2.3.4"
     domain = "my-app.example.com"         # custom domain
     aliases = ["old-name.example.com"]    # more domains for the same app (homebase alias)
+    paths = ["/v1/*", "/healthz"]         # only these; another app on the domain has the rest
     port = 3000                           # container port
     health = "/healthz"
     start = "node dist/server.js"         # start command in the image, without a Dockerfile
@@ -447,6 +475,7 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     ~/Library/Logs/homebase/<name>.log    logs (also proxy.log)
 
 On the server: /usr/local/bin/shipd (homebase's helper, installed and updated
-automatically), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/,
+automatically), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/
+(_path-<domain>.caddy for a domain split by path),
 containers ship-<app>-<release> on 127.0.0.1:20000-29999, volumes ship-<app>-* (a renamed
 app keeps the ones of its old name).

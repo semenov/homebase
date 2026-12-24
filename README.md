@@ -221,6 +221,38 @@ while in use, so they keep their old names (`ship-<old>-data`), and no new app c
 name while they do. Changing `name` in homebase.toml by hand instead would deploy a new, empty
 app.
 
+### Two apps on one domain
+
+An app with `paths` answers only those on its domain, and another app can have the rest. A typical
+use is a server with long-lived connections next to a website that changes often: deploying the
+website doesn't touch the server.
+
+```toml
+name = "chat"                      # the server
+[deploy]
+domain = "chat.example.com"
+paths = ["/v1/*", "/healthz"]
+health = "/healthz"
+```
+
+```toml
+name = "chat-site"                 # the website, in a folder of its own
+[deploy]
+domain = "chat.example.com"        # no paths: it gets everything else
+```
+
+`"/healthz"` is exactly that path, `"/v1/*"` everything under `/v1/` (but not `/v1` itself). The app
+gets the path unchanged. Each app keeps its own releases, health check, env and volumes. Deploying,
+rolling back, restarting, removing or crashing one leaves the other's paths and open WebSockets
+alone. Paths nobody serves answer 404. If several apps claim a part of the same folder, the more
+specific path wins; two apps with the same path, or two without `paths`, are refused before
+anything is built.
+
+To split the domain of an app that is already running, add `paths` to it and deploy it, then deploy
+the other app. Its data, domain and aliases stay (`paths` apply on the aliases too). Its own paths
+have no downtime, but clients reconnect once, as with any deploy of that app; the other paths
+answer 404 until the second app is deployed.
+
 ### What gets built
 
 | Project | Image |
@@ -262,6 +294,7 @@ API_URL = "http://api.localhost"   # dev server environment; committed, so no se
 server = "root@203.0.113.10"
 domain = "app.example.com"         # a custom domain instead of my-app.example.com
 aliases = ["old.example.com"]      # more domains for the same app (`homebase alias`)
+paths = ["/v1/*", "/healthz"]      # answer only these; another app on the domain has the rest
 port = 3000                        # the port the app listens on in the container
 health = "/healthz"                # must answer before traffic switches (default /)
 volumes = ["/data"]                # persistent paths
@@ -401,7 +434,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
 |---|---|
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase |
 | `/var/lib/ship/` | app state, env vars (mode 0600), database dumps, and in `backup/` the encrypted backups and their key |
-| `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile` |
+| `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile`; a domain split by path has its own file, `_path-<domain>.caddy` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
 
 Jobs are systemd timers (`ship-job-<app>.<job>`); their results and output are in
@@ -409,11 +442,13 @@ Jobs are systemd timers (`ship-job-<app>.<job>`); their results and output are i
 `ship-app-<app>`, that the other apps are in.
 
 Every deploy reloads Caddy. The routes homebase writes set `stream_close_delay`, so a reload
-doesn't cut the WebSockets of other apps (Caddy 2.7 and newer).
+doesn't cut the WebSockets of other apps (Caddy 2.7 and newer). Caddy closes connections that are
+still open 24 hours after a reload, so clients with very long ones must be able to reconnect.
 
 The names on the server come from ship, homebase's deploy half before the two merged; servers
 set up by ship keep working as they are. If a server already runs nginx on port 443, homebase uses
-it instead of Caddy: it writes `ship-<app>.conf` files, checks every change with `nginx -t` and
+it instead of Caddy: it writes `ship-<app>.conf` files (`ship-_path-<domain>.conf` for a domain split
+by path), checks every change with `nginx -t` and
 gets certificates with certbot. With `--wildcard cloudflare` (and a DNS API token), Caddy gets
 one `*.<domain>` certificate, so new apps have HTTPS instantly.
 

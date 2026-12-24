@@ -51,6 +51,7 @@ func appStatus(a *proto.App) *proto.AppStatus {
 	st.Database, _ = loadDB(a.Name)
 	st.Jobs = jobStatuses(a, 0)
 	st.Backup = backupStatus(a)
+	st.SharedWith = sharedWith(a)
 	if a.Current == nil {
 		return st
 	}
@@ -321,9 +322,21 @@ func cmdDestroy(args []string) (any, error) {
 	}
 	if cfg, err := readServerConfig(); err == nil {
 		progress("Removing %s route", cfg.proxy())
+		unlockProxy, err := lockProxy()
+		if err != nil {
+			return nil, err
+		}
+		defer unlockProxy()
 		if err := unroute(cfg, a); err != nil {
 			return nil, err
 		}
+		// other apps' routes are made from the records, so this one is saved
+		// without its release before anyone else changes the proxy
+		a.Current, a.Previous, a.Jobs, a.UpdatedAt = nil, nil, nil, time.Now().UTC()
+		if err := saveApp(a); err != nil {
+			return nil, err
+		}
+		unlockProxy()
 	}
 	unpublish(a.Name)
 	progress("Removing images")

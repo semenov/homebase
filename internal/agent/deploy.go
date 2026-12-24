@@ -36,6 +36,8 @@ func cmdDeploy(args []string) (any, error) {
 	var volumes, aliases stringList
 	fs.Var(&volumes, "volume", "container path backed by a persistent volume (repeatable)")
 	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
+	pathsJSON := fs.String("paths", "", "the only paths the app answers on its domains, as JSON; [] = all")
+	check := fs.Bool("check", false, "only check the settings (before the image is built)")
 	public := fs.String("public", "", `"true", "false", or "" to keep what the app has (a new app is public)`)
 	jobsJSON := fs.String("jobs", "", "scheduled jobs as JSON; they replace the app's jobs")
 	backupJSON := fs.String("backup", "", "paths in volumes to back up, as JSON; null: not decided")
@@ -47,21 +49,23 @@ func cmdDeploy(args []string) (any, error) {
 	if err := checkAppName(*name); err != nil {
 		return nil, err
 	}
-	if *image == "" || *port <= 0 {
+	if (*image == "" || *port <= 0) && !*check {
 		return nil, proto.Errf(proto.CodeUsage, "", "deploy needs --image and --port")
 	}
-	if !imageExists(*image) {
+	if !*check && !imageExists(*image) {
 		return nil, proto.Errf(proto.CodeUpload, "", "image %s is not present on the server", *image)
 	}
 	cfg, err := loadServer(*ip)
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := lockApp(*name)
-	if err != nil {
-		return nil, err
+	if !*check {
+		unlock, err := lockApp(*name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	a, err := loadApp(*name)
 	var pe *proto.Error
@@ -82,12 +86,24 @@ func cmdDeploy(args []string) (any, error) {
 		}
 		a.Aliases = nil // domains and private names don't mix
 	}
+	if *pathsJSON != "" {
+		var paths []string
+		if err := json.Unmarshal([]byte(*pathsJSON), &paths); err != nil {
+			return nil, proto.Errf(proto.CodeUsage, "", "invalid --paths: %v", err)
+		}
+		if a.Paths, err = proto.CleanPaths(paths); err != nil {
+			return nil, err
+		}
+	}
 	if a.Private {
 		if *domain != "" {
 			return nil, proto.Errf(proto.CodeConfig, "remove the domain, or public = false", "a private app has no domain")
 		}
 		if err := checkPrivateName(a.Name); err != nil {
 			return nil, err
+		}
+		if len(a.Paths) > 0 {
+			return nil, proto.Errf(proto.CodeConfig, "remove `paths`, or public = false", "a private app has no domain to share")
 		}
 		a.Domain, a.TLS = "", false
 	} else if *domain != "" {
@@ -151,6 +167,9 @@ func cmdDeploy(args []string) (any, error) {
 		}
 		a.BackupPaths = paths
 	}
+	if *check {
+		return map[string]string{"app": a.Name}, nil
+	}
 	res, err := release(cfg, a, *image, *port, *timeout, *releaseCmd)
 	if err != nil {
 		return nil, err
@@ -198,7 +217,7 @@ func defaultDomain(cfg *serverConfig, app string) (string, error) {
 }
 
 // release starts image as a new container next to the current one, waits until
-// it answers HTTP, points nginx at it and only then removes the old container.
+// it answers HTTP, points the proxy at it and only then removes the old container.
 func release(cfg *serverConfig, a *proto.App, image string, containerPort int, timeout time.Duration, releaseCmd string) (*proto.DeployResult, error) {
 	envFile, err := ensureEnvFile(a.Name)
 	if err != nil {
@@ -259,6 +278,12 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		return nil, err
 	}
 
+	unlockProxy, err := lockProxy()
+	if err != nil {
+		discard(a, rel.Container)
+		return nil, err
+	}
+	defer unlockProxy()
 	var warnings []string
 	if a.Private {
 		// from here on the new release answers at the private address; the old
@@ -276,12 +301,9 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		}
 		a.CertByShip = false
 	} else {
-		warnings, err = route(cfg, a, hostPort)
+		err = route(cfg, a, hostPort) // if it fails, the old route is still there
 	}
 	if err != nil {
-		if a.Current != nil && !a.Private {
-			route(cfg, a, a.Current.HostPort) // point the proxy back at the running release
-		}
 		discard(a, rel.Container)
 		return nil, err
 	}
@@ -296,6 +318,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	if err := saveApp(a); err != nil {
 		return nil, err
 	}
+	unlockProxy()
 	if old != nil {
 		progress("Removing previous container %s", old.Container)
 		combined("docker", "stop", "-t", "15", old.Container)
@@ -303,9 +326,13 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	}
 	if !a.Private {
 		unpublish(a.Name) // it may have been private
+		warnings = routeTLS(cfg, a)
+		if err := saveApp(a); err != nil {
+			return nil, err
+		}
 	}
 	pruneImages(a)
-	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, SharedWith: sharedWith(a), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its

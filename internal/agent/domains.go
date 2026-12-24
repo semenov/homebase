@@ -38,31 +38,29 @@ func siteNames(a *proto.App) []string {
 	return append([]string{a.Domain}, a.Aliases...)
 }
 
-// domainOwner returns the other app (not one of except) that is served on d.
-func domainOwner(d string, except ...string) *proto.App {
+// checkDomainFree fails if another app (not one of except) is served on d and
+// leaves no room for a there: apps can share a domain by path.
+func checkDomainFree(a *proto.App, d string, except ...string) error {
 	apps, _ := listApps()
 	for _, o := range apps {
-		if !slices.Contains(except, o.Name) && slices.Contains(siteNames(o), d) {
-			return o
+		if o.Name == a.Name || slices.Contains(except, o.Name) || !slices.Contains(siteNames(o), d) {
+			continue
+		}
+		if err := domainConflict(a, o, d); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// checkDomainsFree fails if another app already serves one of a's names.
+// checkDomainsFree is checkDomainFree for all of a's names.
 func checkDomainsFree(a *proto.App, except ...string) error {
 	if err := checkPrivateNamesFree(a, except...); err != nil {
 		return err
 	}
 	for _, d := range siteNames(a) {
-		o := domainOwner(d, append(except, a.Name)...)
-		switch {
-		case o == nil:
-		case o.Domain == d:
-			return proto.Errf(proto.CodeConfig, "pick another domain", "%s is the domain of app %q", d, o.Name)
-		default:
-			return proto.Errf(proto.CodeConfig, "remove it there first: homebase alias rm "+d+" -a "+o.Name,
-				"%s is already an alias of app %q", d, o.Name)
+		if err := checkDomainFree(a, d, except...); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -145,7 +143,6 @@ func cmdAlias(args []string) (any, error) {
 		if a, err = loadApp(*name); err != nil { // as of the lock
 			return nil, err
 		}
-		prev := slices.Clone(a.Aliases)
 		switch op {
 		case "add":
 			if changed, err = addAliases(a, fs.Args()); err != nil {
@@ -187,9 +184,8 @@ func cmdAlias(args []string) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				w, err := route(cfg, a, a.Current.HostPort)
+				w, err := routeAndSave(cfg, a)
 				if err != nil {
-					a.Aliases = prev
 					return nil, err
 				}
 				warnings = append(warnings, w...)
@@ -355,13 +351,21 @@ func cmdRename(args []string) (any, error) {
 		}
 	}
 
+	unlockProxy, err := lockProxy()
+	if err != nil {
+		undoTags()
+		return nil, err
+	}
+	defer unlockProxy()
 	var warnings []string
 	if n.Current != nil {
 		if n.Private {
 			n.URL = privateURL(n.Name, n.Current.ContainerPort) // published below
 		} else {
-			progress("Routing https://%s → 127.0.0.1:%d", strings.Join(siteNames(&n), ", https://"), n.Current.HostPort)
-			warnings, err = renameRoute(cfg, a.Name, &n)
+			if cfg.proxy() == proxyNginx {
+				n.CertByShip = false // the old domain's certificate; the new one gets its own
+			}
+			err = route(cfg, &n, n.Current.HostPort, a.Name)
 		}
 		if err != nil {
 			undoTags()
@@ -398,6 +402,14 @@ func cmdRename(args []string) (any, error) {
 		warnings = append(warnings, "its jobs could not be scheduled: "+err.Error())
 	}
 	os.RemoveAll(appDir(a.Name)) // the lock is held through the open file
+	unlockProxy()
+	if !n.Private && n.Current != nil {
+		// with nginx, https on the old domain can pause while certbot runs
+		warnings = append(warnings, routeTLS(cfg, &n)...)
+		if err := saveApp(&n); err != nil {
+			return nil, err
+		}
+	}
 	if n.Private && n.Current != nil {
 		// a running container can't get another private name: replace it, like a
 		// restart. The old one answers at the old name until then.
@@ -416,13 +428,4 @@ func cmdRename(args []string) (any, error) {
 		res.Database = db.Name
 	}
 	return res, nil
-}
-
-// renameRoute moves the app's proxy site from the old name to n in one
-// reload.
-func renameRoute(cfg *serverConfig, oldName string, n *proto.App) ([]string, error) {
-	if cfg.proxy() == proxyCaddy {
-		return caddyRename(cfg, oldName, n)
-	}
-	return nginxRename(cfg, oldName, n)
 }

@@ -30,7 +30,7 @@ func TestRenderSite(t *testing.T) {
 	cfg := &serverConfig{HTTPListen: []string{"80", "[::]:80"}, SSLListen: []string{"127.0.0.1:8444 ssl"},
 		SSLOptions: []string{"include /etc/letsencrypt/options-ssl-nginx.conf;"}}
 
-	plain := string(renderSite(cfg, &proto.App{Name: "app", Domain: "app.example.com"}, 20001, false))
+	plain := string(renderSite(cfg, ownSite(t, &proto.App{Name: "app", Domain: "app.example.com"}, 20001), ""))
 	for _, want := range []string{"listen 80;", "listen [::]:80;", "proxy_pass http://127.0.0.1:20001;", "acme-challenge"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("http config lacks %q:\n%s", want, plain)
@@ -40,7 +40,7 @@ func TestRenderSite(t *testing.T) {
 		t.Error("http config must not reference certificates")
 	}
 
-	tls := string(renderSite(cfg, &proto.App{Name: "app", Domain: "app.example.com", Aliases: []string{"old.example.com"}}, 20001, true))
+	tls := string(renderSite(cfg, ownSite(t, &proto.App{Name: "app", Domain: "app.example.com", Aliases: []string{"old.example.com"}}, 20001), "app.example.com"))
 	for _, want := range []string{"listen 127.0.0.1:8444 ssl;", "return 301 https://", "/etc/letsencrypt/live/app.example.com/fullchain.pem",
 		"options-ssl-nginx.conf", "server_name app.example.com old.example.com;", "proxy_pass http://127.0.0.1:20001;", "$ship_connection_upgrade"} {
 		if !strings.Contains(tls, want) {
