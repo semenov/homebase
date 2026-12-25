@@ -372,7 +372,7 @@ On your server:
     homebase eject [--force]        write the generated Dockerfile + .dockerignore
     homebase server add user@host [--install] [--domain D] [--no-default]
                     [--wildcard cloudflare --dns-token-file FILE]   one *.D certificate
-    homebase server                 the server: domains, memory, disk, apps
+    homebase server                 the server: domains, memory, Postgres, disk, apps
 
 Both:
 
@@ -410,10 +410,13 @@ yet because DNS does not point at the server), context (what went into the image
 `status --prod`: url, domain, aliases, state, healthy, restarts, oom_kills (> 0: raise
 `memory`), current and previous release, database, volumes, volume_prefix (set after a
 rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, database_bytes).
+`mem_bytes` is what the container's processes hold, close to their RSS: cgroup memory use
+without file cache, keeping shared memory. Memory limits and OOM counts are unchanged.
 Also private, and jobs: name, schedule, timezone, command, running, next, last (id, state, trigger,
 started, finished, exit_code, error), and backup: last, bytes, error, copied, copied_to, tested,
 warnings. `backup ls`: snapshots, newest first (id, app, kind, time, bytes, on_server,
-on_this_machine). `server --json` lists the same per app.
+on_this_machine). `server --json` lists the same per app, and the server's `postgres`
+(cpu_percent, mem_bytes) when the shared `ship-postgres` container is running.
 `volume ls`: volumes, files (path, size, mtime, dir). `volume push`: dest, written, replaced,
 unchanged, bytes, restarted. `job`: jobs, each also with runs, newest first. `rename`: app, renamed_from, domain, aliases, url,
 volumes (docker names), database, project_file (homebase.toml if updated), dev_server.

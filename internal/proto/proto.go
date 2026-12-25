@@ -265,7 +265,7 @@ type BackupCheck struct {
 // Resources is a point-in-time snapshot of what an app uses.
 type Resources struct {
 	CPUPercent    float64 `json:"cpu_percent"`               // 100 = one full core
-	MemBytes      int64   `json:"mem_bytes"`                 // current memory use
+	MemBytes      int64   `json:"mem_bytes"`                 // memory held, without file cache
 	MemLimitBytes int64   `json:"mem_limit_bytes,omitempty"` // set when the app has a memory limit
 	VolumeBytes   int64   `json:"volume_bytes,omitempty"`
 	DatabaseBytes int64   `json:"database_bytes,omitempty"`
@@ -320,20 +320,21 @@ type RenameResult struct {
 }
 
 type ServerInfo struct {
-	Arch         string   `json:"arch"`
-	PublicIP     string   `json:"public_ip"`
-	BaseDomain   string   `json:"base_domain,omitempty"`
-	WildcardDNS  string   `json:"wildcard_dns,omitempty"` // set when *.base_domain has one shared certificate
-	Proxy        string   `json:"proxy"`                  // caddy | nginx
-	ProxyVersion string   `json:"proxy_version"`
-	NginxDir     string   `json:"nginx_dir,omitempty"`
-	SSLListen    []string `json:"ssl_listen,omitempty"`
-	Docker       string   `json:"docker"`
-	Apps         int      `json:"apps"`
-	CPUs         int      `json:"cpus"`
-	Load1        float64  `json:"load1"`
-	MemTotal     int64    `json:"mem_total_bytes"`
-	MemAvailable int64    `json:"mem_available_bytes"`
-	DiskTotal    int64    `json:"disk_total_bytes"`
-	DiskFree     int64    `json:"disk_free_bytes"`
+	Arch         string     `json:"arch"`
+	PublicIP     string     `json:"public_ip"`
+	BaseDomain   string     `json:"base_domain,omitempty"`
+	WildcardDNS  string     `json:"wildcard_dns,omitempty"` // set when *.base_domain has one shared certificate
+	Proxy        string     `json:"proxy"`                  // caddy | nginx
+	ProxyVersion string     `json:"proxy_version"`
+	NginxDir     string     `json:"nginx_dir,omitempty"`
+	SSLListen    []string   `json:"ssl_listen,omitempty"`
+	Docker       string     `json:"docker"`
+	Apps         int        `json:"apps"`
+	CPUs         int        `json:"cpus"`
+	Load1        float64    `json:"load1"`
+	MemTotal     int64      `json:"mem_total_bytes"`
+	MemAvailable int64      `json:"mem_available_bytes"`
+	Postgres     *Resources `json:"postgres,omitempty"` // shared Postgres container's usage
+	DiskTotal    int64      `json:"disk_total_bytes"`
+	DiskFree     int64      `json:"disk_free_bytes"`
 }

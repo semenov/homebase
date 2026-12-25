@@ -721,19 +721,25 @@ func serverStatus() error {
 	if err != nil {
 		return err
 	}
-	emit(o, func(u *UI) {
-		si := o.Server
-		u.OK("%s", host)
-		u.KV("System", fmt.Sprintf("linux/%s · docker %s · %s %s", si.Arch, si.Docker, si.Proxy, si.ProxyVersion))
-		u.KV("Apps", "https://<name>."+appsDomain(si))
-		if si.MemTotal > 0 {
-			u.KV("Memory", humanBytes(si.MemAvailable)+" free of "+humanBytes(si.MemTotal))
-			u.KV("Disk", humanBytes(si.DiskFree)+" free of "+humanBytes(si.DiskTotal))
-			u.KV("Load", fmt.Sprintf("%.2f (%d cpu)", si.Load1, si.CPUs))
-		}
-		appTable(u, "APPS", o.Apps)
-	})
+	emit(o, func(u *UI) { serverLines(u, host, o) })
 	return nil
+}
+
+// serverLines prints one server's status.
+func serverLines(u *UI, host string, o *serverOverview) {
+	si := o.Server
+	u.OK("%s", host)
+	u.KV("System", fmt.Sprintf("linux/%s · docker %s · %s %s", si.Arch, si.Docker, si.Proxy, si.ProxyVersion))
+	u.KV("Apps", "https://<name>."+appsDomain(si))
+	if si.MemTotal > 0 {
+		u.KV("Memory", humanBytes(si.MemAvailable)+" free of "+humanBytes(si.MemTotal))
+		if pg := si.Postgres; pg != nil {
+			u.KV("Postgres", memStr(pg)+u.p.dim(" · shared database, container ship-postgres"))
+		}
+		u.KV("Disk", humanBytes(si.DiskFree)+" free of "+humanBytes(si.DiskTotal))
+		u.KV("Load", fmt.Sprintf("%.2f (%d cpu)", si.Load1, si.CPUs))
+	}
+	appTable(u, "APPS", o.Apps)
 }
 
 // appTable lists deployed apps.

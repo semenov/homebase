@@ -121,12 +121,15 @@ homebase logs --prod -f         # the container's output
 homebase rollback               # back to the previous release
 homebase env set API_KEY=… --prod   # secrets live on the server; the app restarts
 homebase db add                 # a Postgres database; the app gets DATABASE_URL
-homebase server                 # the server: domains, memory, disk, apps
+homebase server                 # the server: domains, memory, Postgres, disk, apps
 ```
 
 Commands that exist on both sides (`status`, `logs`, `open`, `restart`, `env`) act on your Mac;
 `--prod` sends them to the server. Deploying never happens by accident: only `homebase deploy`
-deploys.
+deploys. Memory shown for an app is what its container's processes hold, close to their RSS:
+cgroup memory use without file cache, keeping shared memory. `homebase server` also shows the
+shared Postgres container (`ship-postgres`) and its memory. Memory limits and OOM warnings work
+as before.
 
 The container is replaced on every deploy, so keep data in one of two places:
 

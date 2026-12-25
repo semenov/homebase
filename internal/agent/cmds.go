@@ -74,7 +74,7 @@ func cmdStatus(args []string) (any, error) {
 		return nil, err
 	}
 	st := appStatus(a)
-	fillResources([]*proto.AppStatus{st})
+	fillResources([]*proto.AppStatus{st}, nil)
 	return st, nil
 }
 
@@ -94,7 +94,7 @@ func cmdList(args []string) (any, error) {
 	for _, a := range apps {
 		out.Apps = append(out.Apps, appStatus(a))
 	}
-	fillResources(out.Apps)
+	fillResources(out.Apps, out.Server)
 	hostResources(out.Server)
 	return out, nil
 }
