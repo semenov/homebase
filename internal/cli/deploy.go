@@ -52,7 +52,7 @@ The first deploy writes a [deploy] table to homebase.toml. Commit it.`,
 	f := c.Flags()
 	f.StringVar(&o.domain, "domain", "", "domain for the app (its DNS record must point at the server)")
 	f.IntVarP(&o.port, "port", "p", 0, "port the app listens on inside the container (default: detected)")
-	f.StringVar(&o.health, "health", "", "HTTP path that must answer non-5xx before traffic switches (default /)")
+	f.StringVar(&o.health, "health", "", `HTTP path that must answer non-5xx before traffic switches (default /), or "tcp:PORT" or "tls:PORT"`)
 	f.StringVar(&o.start, "start", "", "start command in the image, when there is no Dockerfile")
 	f.StringArrayVar(&o.volumes, "volume", nil, "container path to keep across deploys, e.g. /data (repeatable)")
 	f.StringVar(&o.memory, "memory", "", `memory limit like "256m" (the app restarts if it exceeds it)`)
@@ -101,7 +101,7 @@ func runDeploy(arg string, o deployOpts) error {
 	if err := checkDeploy(d, o.domain); err != nil {
 		return err
 	}
-	port := firstNonZero(o.port, d.Port, plan.Port)
+	port := firstNonZero(o.port, d.Port, directPort(d), plan.Port)
 	step("Deploying %s to %s %s", name, server, errPalette.dim(fmt.Sprintf("(%s, port %d)", plan.Stack, port)))
 
 	r, err := Connect(server)
@@ -130,6 +130,9 @@ func runDeploy(arg string, o deployOpts) error {
 	// like the memory limit: no paths means the whole domain
 	paths, _ := json.Marshal(append([]string{}, d.Paths...))
 	args = append(args, "--paths", string(paths))
+	// and the public ports: without any, or `stop_first`, releases overlap again
+	ports, _ := json.Marshal(append([]string{}, d.Ports...))
+	args = append(args, "--ports", string(ports), "--stop-first", strconv.FormatBool(d.StopFirst))
 	if v := firstNonEmpty(o.release, d.Release); v != "" {
 		args = append(args, "--release-cmd", v)
 	}
@@ -230,6 +233,7 @@ func runDeploy(arg string, o deployOpts) error {
 		u.KV("URL", res.URL+privateNote(u, res.Private))
 		aliasLines(u, res.URL, res.Aliases)
 		pathLines(u, res.Paths, res.SharedWith)
+		portLine(u, res.Ports)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		jobLines(u, res.Jobs)
 		u.KV("Server", server)
@@ -244,8 +248,30 @@ func runDeploy(arg string, o deployOpts) error {
 	return nil
 }
 
+// directPort is the port of an app without a website, in $PORT and its private
+// address: the first public TCP one.
+func directPort(d *config.Deploy) int {
+	if d.Public == nil || *d.Public {
+		return 0
+	}
+	ports, _ := proto.CleanPorts(d.Ports)
+	for _, p := range ports {
+		if num, ok := strings.CutSuffix(p, "/tcp"); ok {
+			n, _ := strconv.Atoi(num)
+			return n
+		}
+	}
+	return 0
+}
+
 // checkDeploy finds mistakes in the [deploy] table.
 func checkDeploy(d *config.Deploy, domain string) error {
+	if _, err := proto.CleanPorts(d.Ports); err != nil {
+		return err
+	}
+	if _, _, err := proto.PortHealth(d.Health); err != nil {
+		return err
+	}
 	if _, err := proto.CleanPaths(d.Paths); err != nil {
 		return err
 	}

@@ -43,13 +43,17 @@ type Deploy struct {
 	Aliases    []string `toml:"aliases,omitempty"` // more domains served by the same app; `homebase alias rm` removes one
 	Paths      []string `toml:"paths,omitempty"`   // the only paths it answers on its domains; other apps can have the rest
 	Port       int      `toml:"port,omitzero"`     // port the app listens on in the container
-	Health     string   `toml:"health,omitempty"`  // must answer non-5xx before traffic switches
+	Health     string   `toml:"health,omitempty"`  // must answer non-5xx before traffic switches; or "tcp:PORT", "tls:PORT"
 	Start      string   `toml:"start,omitempty"`   // start command when there is no Dockerfile
 	Dockerfile string   `toml:"dockerfile,omitempty"`
 	Build      string   `toml:"build,omitempty"`   // "local" (default) or "remote"
 	Volumes    []string `toml:"volumes,omitempty"` // container paths that persist across deploys
-	Release    string   `toml:"release,omitempty"` // runs in the new image before traffic switches
-	Memory     string   `toml:"memory,omitempty"`  // memory limit like "256m"
+	// Ports are public ports of its own, without the proxy: "8443/tcp", "3478/udp".
+	// Only one release can have them, so they imply StopFirst.
+	Ports     []string `toml:"ports,omitempty"`
+	StopFirst bool     `toml:"stop_first,omitempty"` // stop the old release before the new one starts
+	Release   string   `toml:"release,omitempty"`    // runs in the new image before traffic switches
+	Memory    string   `toml:"memory,omitempty"`     // memory limit like "256m"
 	// Backup lists the paths in volumes that the nightly backup saves. nil:
 	// not decided; empty: nothing.
 	Backup *[]string `toml:"backup"`
@@ -61,7 +65,7 @@ type Deploy struct {
 
 func (d *Deploy) empty() bool {
 	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && len(d.Paths) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
-		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && d.Public == nil && d.Backup == nil && len(d.Jobs) == 0
+		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && len(d.Ports) == 0 && !d.StopFirst && d.Public == nil && d.Backup == nil && len(d.Jobs) == 0
 }
 
 var nonShipName = regexp.MustCompile(`[^a-z0-9-]+`)

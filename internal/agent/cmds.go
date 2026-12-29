@@ -58,7 +58,7 @@ func appStatus(a *proto.App) *proto.AppStatus {
 	if cs, err := inspectContainer(a.Current.Container); err == nil {
 		st.State, st.Restarts = cs.Status, cs.Restarts
 		st.OOMKills = oomKills(a.Current.Container, a.Current.DeployedAt)
-		st.Healthy = cs.Status == "running" && probe(a.Current.HostPort, a.HealthPath)
+		st.Healthy = cs.Status == "running" && healthy(a.Current, a.HealthPath)
 	}
 	return st
 }
@@ -146,7 +146,7 @@ func cmdRestart(args []string) (any, error) {
 	})
 }
 
-// redeploy runs a zero-downtime release of an image the app already has.
+// redeploy releases an image the app already has.
 func redeploy(name string, args []string, pick func(*proto.App) (*proto.Release, error)) (any, error) {
 	fs := newFlags(name)
 	app := fs.String("app", "", "")

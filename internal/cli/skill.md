@@ -43,6 +43,7 @@ Deploy:
    then `homebase job`. Files that can't be rebuilt: list them in `backup = ["/data"]` under
    [deploy]; they are backed up nightly (`homebase backup ls`, `restore`, `test`). An app only other apps may reach: `public = false` under [deploy].
    Two apps on one domain (a site beside an API): `paths = ["/v1/*"]` in one, none in the other.
+   Not a website (UDP, own TLS): `ports = ["8443/tcp", "3478/udp"]`, `health = "tls:8443"`.
 8. Secrets: `homebase env set KEY=value --prod` (stored on the server). Never put them in
    homebase.toml, which is committed.
 

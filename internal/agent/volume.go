@@ -550,10 +550,8 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 }
 
 func waitRestarted(a *proto.App) error {
-	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
-		if probe(a.Current.HostPort, a.HealthPath) {
-			return nil
-		}
+	if answers(a.Current, a.HealthPath, 90*time.Second) {
+		return nil
 	}
 	return &proto.Error{Code: proto.CodeHealth, Message: "the files are in place, but the app does not answer", Hint: "see `homebase logs --prod`", Logs: containerLogs(a.Current.Container, 40)}
 }

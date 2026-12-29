@@ -231,6 +231,38 @@ Without a `public` line an app stays what it is (a new one is public), so deploy
 checkout doesn't publish a private app. For a private app `aliases` are more such names, without
 dots; `homebase rename` keeps the old name as one. Both replace the container, like a restart.
 
+## Ports of its own
+
+    [deploy]
+    ports = ["8443/tcp", "3478/udp", "50000/udp"]    # "8443" means tcp
+    health = "tls:8443"         # "tcp:PORT": accepts a connection; "tls:PORT": also a TLS handshake
+    public = false              # no website; without this line the app has a domain as well
+    volumes = ["/data", "/keys"]
+    backup = ["/data"]          # /keys isn't listed, so no backup has it
+
+For servers that aren't websites (calls, games, DNS, mail). Each port is public under the same number
+on the server and goes straight to the container, not through the proxy: the app sees the client's
+real address, and TLS with its own certificate is its own business (any certificate passes the
+check). IPv4 only. The app must listen on 0.0.0.0. No ufw rule is needed, Docker's come first; a
+firewall at the hosting provider still applies. 22, 80, 443 and 20000-29999 over tcp can't be used,
+nor ports of other apps or programs: that is an error (`config`) before the image is built.
+
+Two containers can't have the same port, so an app with `ports` is never run twice: deploy, rollback,
+restart and `env set` stop the running release (it gets SIGTERM and 30 seconds), run the `release`
+command, start the new one and check it. If any step fails, the old container is started again
+and the error message says "the previous release is running again", or "THE APP IS DOWN" if that
+didn't work either. This finishes on the server even if the connection drops, and after a reboot in the
+middle the old release comes back. The app is away for about a second plus the time it takes to stop
+and start; for a failed one, until the check gives up (--timeout, default 90s).
+
+`stop_first = true` asks for the same without `ports`, e.g. for a database file that only one process
+may open. The files are not rolled back with the app, so keep changes to them readable by the old
+version. With `public = false` and no `port`, $PORT is the first tcp one of `ports`.
+
+`health = "tcp:…"` and `"tls:…"` name a port in the container and work for any app. There is no check
+for UDP. `status --prod` shows `ports`. `backup restore` on a new server doesn't bring back folders that
+are not in `backup`: push them again (`homebase volume push`) before deploying.
+
 ## More domains, and renaming an app
 
 An app can be served on more domains than its own: aliases. They are names in the same
@@ -312,7 +344,9 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     aliases = ["old-name.example.com"]    # more domains for the same app (homebase alias)
     paths = ["/v1/*", "/healthz"]         # only these; another app on the domain has the rest
     port = 3000                           # container port
-    health = "/healthz"
+    health = "/healthz"                   # or "tcp:8443", "tls:8443"
+    ports = ["8443/tcp", "3478/udp"]      # public ports straight to the app, see above
+    stop_first = true                     # stop the old release first; `ports` imply it
     start = "node dist/server.js"         # start command in the image, without a Dockerfile
     dockerfile = "deploy/Dockerfile"
     build = "remote"                      # build on the server
@@ -352,7 +386,8 @@ On your server:
     homebase deploy [dir]           build and release (see above)
     homebase status --prod          URL, state, health, CPU/memory/disk, releases
     homebase logs --prod [-n 50] [-f] [--since 10m]
-    homebase restart --prod         restart the current release (zero downtime)
+    homebase restart --prod         restart the current release (zero downtime, except with
+                                    `ports` or `stop_first`; the same for rollback)
     homebase open --prod            open the deployed app
     homebase rollback               back to the previous release (zero downtime)
     homebase rename NEW [--no-alias] rename the app, keeping data; old domain stays an alias

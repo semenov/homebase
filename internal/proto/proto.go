@@ -97,12 +97,18 @@ type App struct {
 	Aliases []string `json:"aliases,omitempty"` // more domains served by the same container
 	// Paths are the only ones the app answers on its domains ("/pair", "/v1/*");
 	// other apps can have the rest. Empty: all that no other app claims.
-	Paths      []string `json:"paths,omitempty"`
-	URL        string   `json:"url"`
-	TLS        bool     `json:"tls"`
-	HealthPath string   `json:"health_path"`
-	Volumes    []string `json:"volumes,omitempty"` // container paths backed by persistent volumes
-	Memory     string   `json:"memory,omitempty"`  // docker memory limit, e.g. "256m"; empty = none
+	Paths []string `json:"paths,omitempty"`
+	URL   string   `json:"url"`
+	TLS   bool     `json:"tls"`
+	// HealthPath is the path that must answer HTTP, or "tcp:PORT" or "tls:PORT".
+	HealthPath string `json:"health_path"`
+	// Ports are public ones that go straight to the container, without the
+	// proxy ("8443/tcp", "3478/udp").
+	Ports []string `json:"ports,omitempty"`
+	// StopFirst: two releases must not run at once, see StopsFirst.
+	StopFirst bool     `json:"stop_first,omitempty"`
+	Volumes   []string `json:"volumes,omitempty"` // container paths backed by persistent volumes
+	Memory    string   `json:"memory,omitempty"`  // docker memory limit, e.g. "256m"; empty = none
 	// VolumePrefix is the name the app's volumes were created under, set when
 	// the app was renamed: docker volumes cannot be renamed, so they keep it.
 	VolumePrefix string `json:"volume_prefix,omitempty"`
@@ -121,6 +127,10 @@ type App struct {
 	CertByShip  bool      `json:"cert_by_ship,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
+
+// StopsFirst tells whether the current release stops before the next one
+// starts, since only one can have the ports or the files.
+func (a *App) StopsFirst() bool { return a.StopFirst || len(a.Ports) > 0 }
 
 // Job is a command that runs on a schedule in its own container, with the
 // current release's image and the app's env and volumes. It is also the
@@ -299,6 +309,7 @@ type DeployResult struct {
 	Domain     string      `json:"domain"`
 	Aliases    []string    `json:"aliases,omitempty"`
 	Paths      []string    `json:"paths,omitempty"`
+	Ports      []string    `json:"ports,omitempty"`
 	SharedWith []SharedApp `json:"shared_with,omitempty"`
 	TLS        bool        `json:"tls"`
 	Release    Release     `json:"release"`

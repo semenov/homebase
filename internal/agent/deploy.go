@@ -8,20 +8,22 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/semenov/homebase/internal/proto"
 )
 
 const (
-	portRangeStart = 20000
-	portRangeEnd   = 29999
+	portRangeStart = proto.AppPortStart
+	portRangeEnd   = proto.AppPortEnd
 )
 
 func cmdDeploy(args []string) (any, error) {
@@ -37,6 +39,8 @@ func cmdDeploy(args []string) (any, error) {
 	fs.Var(&volumes, "volume", "container path backed by a persistent volume (repeatable)")
 	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
 	pathsJSON := fs.String("paths", "", "the only paths the app answers on its domains, as JSON; [] = all")
+	portsJSON := fs.String("ports", "", "public ports that go straight to the container, as JSON; [] = none")
+	stopFirst := fs.String("stop-first", "", `"true": stop the old release before the new one starts; "" keeps what the app has`)
 	check := fs.Bool("check", false, "only check the settings (before the image is built)")
 	public := fs.String("public", "", `"true", "false", or "" to keep what the app has (a new app is public)`)
 	jobsJSON := fs.String("jobs", "", "scheduled jobs as JSON; they replace the app's jobs")
@@ -126,7 +130,25 @@ func cmdDeploy(args []string) (any, error) {
 		return nil, err
 	}
 	if *health != "" {
+		if _, _, err := proto.PortHealth(*health); err != nil {
+			return nil, err
+		}
 		a.HealthPath = *health
+	}
+	if *portsJSON != "" {
+		var ports []string
+		if err := json.Unmarshal([]byte(*portsJSON), &ports); err != nil {
+			return nil, proto.Errf(proto.CodeUsage, "", "invalid --ports: %v", err)
+		}
+		if a.Ports, err = proto.CleanPorts(ports); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkPortsFree(a); err != nil {
+		return nil, err
+	}
+	if *stopFirst != "" {
+		a.StopFirst = *stopFirst == "true"
 	}
 	switch {
 	case *memory == "none":
@@ -217,7 +239,9 @@ func defaultDomain(cfg *serverConfig, app string) (string, error) {
 }
 
 // release starts image as a new container next to the current one, waits until
-// it answers HTTP, points the proxy at it and only then removes the old container.
+// it is healthy, points the proxy at it and only then removes the old container.
+// An app that StopsFirst has the old one stopped before anything of the new one
+// runs; it is started again if the new one fails at any point.
 func release(cfg *serverConfig, a *proto.App, image string, containerPort int, timeout time.Duration, releaseCmd string) (*proto.DeployResult, error) {
 	envFile, err := ensureEnvFile(a.Name)
 	if err != nil {
@@ -243,28 +267,53 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		}
 	}
 
+	var old *stopped
+	if a.StopsFirst() {
+		// once the app is down, finish also when the connection drops
+		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+		removeLeftovers(a)
+		if a.Current != nil {
+			if old, err = stopCurrent(a); err != nil {
+				pruneImages(a)
+				return nil, err
+			}
+		}
+	}
+	unlockPorts, unlockProxy := func() {}, func() {}
+	fail := func(err error) (*proto.DeployResult, error) {
+		discard(a, rel.Container)
+		if old != nil {
+			unlockPorts()
+			unlockProxy()
+			err = old.startAgain(err)
+		}
+		return nil, err
+	}
+
 	if releaseCmd != "" {
 		if err := runReleaseCommand(a, rel, envFile, releaseCmd); err != nil {
-			pruneImages(a)
-			return nil, err
+			return fail(err)
 		}
 	}
 
 	// after the release command: a long migration must not hold up other deploys
-	unlockPorts, err := lockPorts()
-	if err != nil {
-		pruneImages(a)
-		return nil, err
+	if unlock, err := lockPorts(); err != nil {
+		return fail(err)
+	} else {
+		unlockPorts = unlock
 	}
 	defer unlockPorts()
 	hostPort, err := allocPort(a)
 	if err != nil {
-		pruneImages(a)
-		return nil, err
+		return fail(err)
 	}
 	rel.HostPort = hostPort
 	progress("Starting container %s (port %d → %d)", rel.Container, hostPort, containerPort)
-	args := []string{"--restart", "unless-stopped",
+	restart := "unless-stopped"
+	if old != nil {
+		restart = "no" // until it is live, see stopCurrent
+	}
+	args := []string{"--restart", restart,
 		"--label", "ship.app=" + a.Name,
 		"--label", "ship.release=" + rel.ID,
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", hostPort, containerPort),
@@ -272,25 +321,29 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	if a.Memory != "" {
 		args = append(args, "--memory", a.Memory, "--memory-swap", a.Memory)
 	}
+	args = append(args, publicPorts(a)...)
 	args = append(args, containerEnv(a, envFile, containerPort)...)
-	out, err := startContainer(rel.Container, releaseOf(a), append(args, image)...)
+	out, err := createContainer(rel.Container, releaseOf(a), append(args, image)...)
+	if err == nil && len(a.Ports) > 0 {
+		out, err = startPublic(rel.Container)
+	} else if err == nil {
+		out, err = combined("docker", "start", rel.Container)
+	}
 	unlockPorts()
 	if err != nil {
-		discard(a, rel.Container)
-		return nil, &proto.Error{Code: proto.CodeContainer, Message: "the container did not start", Logs: tail(out, 20)}
+		return fail(&proto.Error{Code: proto.CodeContainer, Message: "the container did not start", Logs: tail(out, 20)})
 	}
 
 	progress("Waiting for the app to answer on %s (timeout %s)", a.HealthPath, timeout)
-	if err := waitHealthy(rel.Container, hostPort, a.HealthPath, timeout); err != nil {
+	if err := waitHealthy(&rel, a.HealthPath, timeout); err != nil {
 		err.Logs = containerLogs(rel.Container, 60)
-		discard(a, rel.Container)
-		return nil, err
+		return fail(err)
 	}
 
-	unlockProxy, err := lockProxy()
-	if err != nil {
-		discard(a, rel.Container)
-		return nil, err
+	if unlock, err := lockProxy(); err != nil {
+		return fail(err)
+	} else {
+		unlockProxy = unlock
 	}
 	defer unlockProxy()
 	var warnings []string
@@ -298,8 +351,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		// from here on the new release answers at the private address; the old
 		// one leaves it when it stops
 		if err := publish(rel.Container, a); err != nil {
-			discard(a, rel.Container)
-			return nil, err
+			return fail(err)
 		}
 		a.URL, a.TLS = privateURL(a.Name, containerPort), false
 		if a.Current != nil && a.Current.ContainerPort != containerPort {
@@ -313,25 +365,34 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		err = route(cfg, a, hostPort) // if it fails, the old route is still there
 	}
 	if err != nil {
-		discard(a, rel.Container)
-		return nil, err
+		return fail(err)
 	}
 
-	old := a.Current
-	if old != nil && old.Image != image {
-		a.Previous = old
+	was, previous := a.Current, a.Previous
+	if was != nil && was.Image != image {
+		a.Previous = was
 	}
 	a.Current = &rel
 	a.Seeded = false
 	a.UpdatedAt = time.Now().UTC()
 	if err := saveApp(a); err != nil {
-		return nil, err
+		if old == nil {
+			return nil, err
+		}
+		a.Current, a.Previous = was, previous
+		if !a.Private {
+			route(cfg, a, was.HostPort)
+		}
+		return fail(err)
 	}
 	unlockProxy()
 	if old != nil {
-		progress("Removing previous container %s", old.Container)
-		combined("docker", "stop", "-t", "15", old.Container)
-		combined("docker", "rm", old.Container)
+		combined("docker", "update", "--restart", "unless-stopped", rel.Container)
+	}
+	if was != nil {
+		progress("Removing previous container %s", was.Container)
+		combined("docker", "stop", "-t", "15", was.Container)
+		combined("docker", "rm", was.Container)
 	}
 	if !a.Private {
 		unpublish(a.Name) // it may have been private
@@ -341,7 +402,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		}
 	}
 	pruneImages(a)
-	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, SharedWith: sharedWith(a), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its
@@ -401,11 +462,11 @@ type stringList []string
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
-func waitHealthy(container string, port int, path string, timeout time.Duration) *proto.Error {
+func waitHealthy(rel *proto.Release, health string, timeout time.Duration) *proto.Error {
 	hint := "check the logs below; the app must listen on 0.0.0.0 and the port given by $PORT (or pass --port)"
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		st, err := inspectContainer(container)
+		st, err := inspectContainer(rel.Container)
 		if err != nil {
 			return proto.Errf(proto.CodeContainer, hint, "container disappeared: %v", err)
 		}
@@ -418,12 +479,15 @@ func waitHealthy(container string, port int, path string, timeout time.Duration)
 		if st.Restarts > 0 {
 			return proto.Errf(proto.CodeContainer, hint, "container crashed on start (restarted %d times)", st.Restarts)
 		}
-		if probe(port, path) {
+		if healthy(rel, health) {
 			return nil
 		}
 		time.Sleep(time.Second)
 	}
-	return proto.Errf(proto.CodeHealth, hint, "app did not answer HTTP on %s within %s", path, timeout)
+	if kind, port, _ := proto.PortHealth(health); kind != "" {
+		return proto.Errf(proto.CodeHealth, "check the logs below; the app must listen on 0.0.0.0", "the app did not accept a %s connection on port %d within %s", strings.ToUpper(kind), port, timeout)
+	}
+	return proto.Errf(proto.CodeHealth, hint, "app did not answer HTTP on %s within %s", health, timeout)
 }
 
 func ensureEnvFile(app string) (string, error) {

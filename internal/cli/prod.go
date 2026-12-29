@@ -153,6 +153,7 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 	u.KV("URL", st.URL+privateNote(u, st.Private))
 	aliasLines(u, st.URL, st.Aliases)
 	pathLines(u, st.Paths, st.SharedWith)
+	portLine(u, st.Ports)
 	if c := st.Current; c != nil {
 		u.KV("Release", c.ID+u.p.dim(" · deployed "+ago(c.DeployedAt)+" ago"))
 	}
@@ -227,6 +228,13 @@ func pathLines(u *UI, paths []string, others []proto.SharedApp) {
 	}
 }
 
+// portLine shows an app's own public ports.
+func portLine(u *UI, ports []string) {
+	if len(ports) > 0 {
+		u.KV("Ports", strings.Join(ports, ", ")+u.p.dim(" (public, straight to the app)"))
+	}
+}
+
 // aliasURL is the app's address with another host: a domain, or for a private
 // app (http://name:port) another name.
 func aliasURL(url, alias string) string {
@@ -268,7 +276,7 @@ func ago(t time.Time) string {
 
 // ---- releases -------------------------------------------------------------
 
-// prodRelease runs a zero-downtime release of an image the app already has.
+// prodRelease releases an image the app already has.
 func prodRelease(agentCmd, verb string, timeout time.Duration) error {
 	r, app, err := prodTarget()
 	if err != nil {
@@ -283,6 +291,7 @@ func prodRelease(agentCmd, verb string, timeout time.Duration) error {
 		u.KV("URL", res.URL+privateNote(u, res.Private))
 		aliasLines(u, res.URL, res.Aliases)
 		pathLines(u, res.Paths, res.SharedWith)
+		portLine(u, res.Ports)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		u.KV("Server", r.Target)
 	})
@@ -378,7 +387,7 @@ func envCmd() *cobra.Command {
 Mac gets. That file is committed, so it is not for secrets.
 
 With --prod: the deployed app's variables, stored on the server (mode 0600). This is
-where secrets go. Changing them restarts the app with zero downtime.
+where secrets go. Changing them restarts the app.
 
   homebase env [--prod]                list (prod values are hidden unless --reveal)
   homebase env set K=V [K2=V2] [--prod] set, then restart
@@ -785,6 +794,9 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		}
 		if len(a.Paths) > 0 {
 			detail += " · only " + strings.Join(a.Paths, ", ")
+		}
+		if len(a.Ports) > 0 {
+			detail += " · ports " + strings.Join(a.Ports, ", ")
 		}
 		if a.Current != nil {
 			detail += " · " + ago(a.Current.DeployedAt) + " ago"

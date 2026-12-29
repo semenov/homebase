@@ -104,3 +104,23 @@ func TestBackupRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestPorts(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ProjectFile), []byte("name = \"x\"\n[deploy]\nports = [\"3478/udp\"]\nstop_first = true\n"), 0o644)
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ = LoadProject(dir); p.Deploy == nil || len(p.Deploy.Ports) != 1 || !p.Deploy.StopFirst {
+		t.Fatalf("after saving: %+v", p.Deploy)
+	}
+	p = &Project{Name: "x", Deploy: &Deploy{Memory: "1g"}}
+	p.Save(dir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ProjectFile)); strings.Contains(string(b), "ports") || strings.Contains(string(b), "stop_first") {
+		t.Fatalf("settings nobody set were written:\n%s", b)
+	}
+}

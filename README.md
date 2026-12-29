@@ -203,6 +203,29 @@ With `public = false` under `[deploy]` an app gets no domain and no proxy route.
 server reach it at `http://<name>:<port>`, e.g. `http://movie-database:8080`. The address stays the
 same across deploys and moves to a new release only once that is healthy.
 
+### Ports of its own
+
+An app that isn't a website, like a call, game or DNS server, can have public ports that go straight
+to its container, past the proxy:
+
+```toml
+[deploy]
+ports = ["8443/tcp", "3478/udp"]   # the same numbers inside the container
+health = "tls:8443"                # or "tcp:8443", or a path as usual
+public = false                     # no website; leave it out if there is one, too
+volumes = ["/data", "/keys"]
+backup = ["/data"]                 # what isn't listed, like /keys, stays out of the backups
+```
+
+The app sees the real address of its clients and brings its own certificate. Ports are open on IPv4
+as soon as the app runs, also with ufw on: Docker's rules come first. A firewall at your hosting
+provider still applies.
+
+Only one container can have a port, so these apps are deployed in another order: stop the running
+release, run the `release` command, start the new one, check it. If anything fails, the old release
+is started again. That takes a moment without the app instead of zero downtime. `stop_first = true`
+asks for the same order without `ports`, for an app whose files only one process may open.
+
 ### More domains, and renaming
 
 ```sh
@@ -299,7 +322,9 @@ domain = "app.example.com"         # a custom domain instead of my-app.example.c
 aliases = ["old.example.com"]      # more domains for the same app (`homebase alias`)
 paths = ["/v1/*", "/healthz"]      # answer only these; another app on the domain has the rest
 port = 3000                        # the port the app listens on in the container
-health = "/healthz"                # must answer before traffic switches (default /)
+health = "/healthz"                # must answer before traffic switches (default /); or "tcp:8443", "tls:8443"
+ports = ["8443/tcp", "3478/udp"]   # public ports straight to the app ("Ports of its own")
+stop_first = true                  # never run two releases at once; `ports` imply it
 volumes = ["/data"]                # persistent paths
 release = "npm run migrate"        # runs before traffic switches
 memory = "256m"                    # memory limit
@@ -427,7 +452,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
                 ── docker save | gzip ── ssh ─▶ docker load
                 ── ssh ─────────────────────▶  shipd deploy
                                                  ├─ start the new container on 127.0.0.1:20000+
-                                                 ├─ wait until it answers HTTP
+                                                 ├─ wait until it answers HTTP (or TCP, TLS)
                                                  ├─ run the release command (if any)
                                                  ├─ point Caddy at it (caddy reload, atomic)
                                                  └─ stop the old container
