@@ -242,6 +242,9 @@ func list(cfg *config.Config, overview, withServer bool) {
 		case deployedErr != nil:
 			u.Head("DEPLOYED  " + u.p.dim(cfg.Remote.Host))
 			u.Bullet(u.p.amber("!"), deployedErr.Message)
+			if deployedErr.Code == proto.CodeOutdated {
+				u.Para("%s", deployedErr.Hint)
+			}
 		}
 		u.Head("SETUP")
 		machineLines(u, m)

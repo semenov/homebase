@@ -71,7 +71,23 @@ need macOS for now. Archives for Linux are on the
 [releases page](https://github.com/semenov/homebase/releases/latest).
 
 From source (Go and make): `make install`. It builds homebase's server helper first, which
-homebase embeds.
+homebase embeds. Clone with the git tags: the version comes from them.
+
+### Updating
+
+```sh
+brew update && brew upgrade homebase
+```
+
+Running apps don't notice. The first command that talks to your server also updates homebase's helper there.
+If you deploy from several computers, update homebase on all of them: once one has updated the
+helper, an older homebase refuses to work with that server (`homebase_outdated`) and asks you to update it. It
+would otherwise put its older helper back, which loses the settings of your apps that it doesn't know.
+Versions up to 0.14 don't check this yet and still replace a newer helper, so update those first.
+
+To go back to an older homebase on purpose, remove the helper from the server
+(`ssh root@203.0.113.10 rm /usr/local/bin/shipd`), and the next command installs its own. Settings that the older
+version doesn't know may get lost, and until then scheduled jobs and nightly backups don't run.
 
 ## On your Mac
 
@@ -460,7 +476,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
 
 | On the server | What |
 |---|---|
-| `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase |
+| `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase; an older homebase never replaces a newer one |
 | `/var/lib/ship/` | app state, env vars (mode 0600), database dumps, and in `backup/` the encrypted backups and their key |
 | `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile`; a domain split by path has its own file, `_path-<domain>.caddy` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |

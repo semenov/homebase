@@ -1,5 +1,5 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS = -s -w -X github.com/semenov/homebase/internal/cli.Version=$(VERSION)
+LDFLAGS = -s -w -X github.com/semenov/homebase/internal/version.Version=$(VERSION)
 AGENT_FLAGS = CGO_ENABLED=0 GOOS=linux
 
 .PHONY: build agent install test clean release

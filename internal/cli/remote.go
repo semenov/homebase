@@ -12,14 +12,16 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/semenov/homebase/internal/agentbin"
 	"github.com/semenov/homebase/internal/proto"
+	"github.com/semenov/homebase/internal/version"
 )
 
-const agentPath = "/usr/local/bin/shipd"
+var agentPath = "/usr/local/bin/shipd" // a variable for tests
 
 // Remote talks to one server over the system ssh client, so ~/.ssh/config,
 // keys and ssh-agent all work as usual. Connections are multiplexed.
@@ -58,11 +60,14 @@ func sshError(err error, stderr string) error {
 }
 
 // Connect checks the connection and installs or updates shipd, homebase's
-// helper on the server, if needed.
-func Connect(target string) (*Remote, error) {
+// helper on the server, if needed. It never replaces a newer shipd: an older
+// one drops the settings it doesn't know when it rewrites an app's record.
+func Connect(target string) (*Remote, error) { return connect(target, agentbin.Get) }
+
+func connect(target string, shipdFor func(arch string) ([]byte, error)) (*Remote, error) {
 	r := &Remote{Target: target}
 	var stderr bytes.Buffer
-	cmd := r.command("uname -m; id -u; sha256sum " + agentPath + " 2>/dev/null || true")
+	cmd := r.command("uname -m; id -u; sha256sum " + agentPath + " 2>/dev/null; " + agentPath + " version 2>/dev/null || true")
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -83,7 +88,7 @@ func Connect(target string) (*Remote, error) {
 	if strings.TrimSpace(lines[1]) != "0" {
 		r.sudo = "sudo -n "
 	}
-	bin, err := agentbin.Get(r.Arch)
+	bin, err := shipdFor(r.Arch)
 	if err != nil {
 		return nil, &proto.Error{Code: proto.CodeInternal, Message: err.Error()}
 	}
@@ -91,19 +96,69 @@ func Connect(target string) (*Remote, error) {
 	if len(lines) >= 3 && strings.HasPrefix(lines[2], hex.EncodeToString(sum[:])) {
 		return r, nil
 	}
-	step("Installing homebase's helper (shipd) on %s", target)
-	// a name of its own: another homebase may be doing the same right now
-	up := r.command(r.sudo + "sh -c 'f=" + agentPath + ".new.$$; cat > $f && chmod 755 $f && mv $f " + agentPath + " || { rm -f $f; exit 1; }'")
-	up.Stdin = bytes.NewReader(bin)
-	stderr.Reset()
-	up.Stderr = &stderr
-	if err := up.Run(); err != nil {
-		if e := sshError(err, stderr.String()); e != err {
-			return nil, e
-		}
-		return nil, &proto.Error{Code: proto.CodeServerNotReady, Message: "cannot install homebase's helper (shipd) on the server", Hint: "connect as root or a user with passwordless sudo", Logs: stderr.String()}
+	installed := ""
+	if len(lines) >= 4 {
+		installed = strings.TrimSpace(lines[3])
+	}
+	if err := r.installShipd(bin, installed); err != nil {
+		return nil, err
 	}
 	return r, nil
+}
+
+// exitReplaced is how the script in installShipd says that shipd is not the
+// one homebase looked at any more.
+const exitReplaced = 9
+
+// installShipd puts bin in place of the shipd on the server, unless that one is
+// newer. installed is what it says about its version: "shipd v0.15.0", "shipd"
+// before that, "" if there is none.
+func (r *Remote) installShipd(bin []byte, installed string) error {
+	for range 5 {
+		if err := mayReplace(version.Version, strings.TrimPrefix(installed, "shipd ")); err != nil {
+			return err
+		}
+		step("Installing homebase's helper (shipd) on %s", r.Target)
+		// A name of its own: another homebase may be doing the same right now. It
+		// may also have put a newer shipd there during the upload, so look again.
+		script := `f=` + agentPath + `; n=$f.new.$$
+cat > $n && chmod 755 $n || { rm -f $n; exit 1; }
+v=$($f version 2>/dev/null)
+if [ "$v" != ` + shellQuote(installed) + ` ]; then rm -f $n; echo "$v"; exit ` + strconv.Itoa(exitReplaced) + `; fi
+mv $n $f || { rm -f $n; exit 1; }`
+		up := r.command(r.sudo + "sh -c " + shellQuote(script))
+		up.Stdin = bytes.NewReader(bin)
+		var stdout, stderr bytes.Buffer
+		up.Stdout, up.Stderr = &stdout, &stderr
+		err := up.Run()
+		if err == nil {
+			return nil
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == exitReplaced {
+			installed = strings.TrimSpace(stdout.String())
+			continue
+		}
+		if e := sshError(err, stderr.String()); e != err {
+			return e
+		}
+		return &proto.Error{Code: proto.CodeServerNotReady, Message: "cannot install homebase's helper (shipd) on the server", Hint: "connect as root or a user with passwordless sudo", Logs: stderr.String()}
+	}
+	return proto.Errf(proto.CodeServerNotReady, "try again", "homebase's helper (shipd) on the server keeps changing: other homebase commands are replacing it")
+}
+
+// mayReplace tells whether a homebase of version own may replace the shipd of
+// version theirs. A shipd that doesn't tell its version is from before v0.15.
+func mayReplace(own, theirs string) error {
+	switch {
+	case version.Older(own, theirs):
+		return proto.Errf(proto.CodeOutdated, "update homebase on this computer: brew update && brew upgrade homebase",
+			"this homebase (%s) is older than the server's helper (%s), so it changed nothing there", own, theirs)
+	case version.Known(theirs) && !version.Known(own):
+		return proto.Errf(proto.CodeOutdated, "install a release (brew install semenov/tap/homebase), or build it with `make` in a clone that has the git tags",
+			"this homebase (%s) can't tell whether it is older than the server's helper (%s), so it changed nothing there", own, theirs)
+	}
+	return nil
 }
 
 // connectAsIs connects without installing or updating shipd.

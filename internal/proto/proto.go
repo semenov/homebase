@@ -17,6 +17,7 @@ const (
 	CodeDepsMissing    = "dependencies_missing"
 	CodeConfirm        = "confirmation_required"
 	CodeServerNotReady = "server_not_ready"
+	CodeOutdated       = "homebase_outdated" // the server has a newer shipd
 
 	// the dev server on this Mac
 	CodePortInUse      = "port_in_use"
@@ -61,7 +62,7 @@ func ExitCode(code string) int {
 	switch code {
 	case CodeUsage, CodeConfirm:
 		return 2
-	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady:
+	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady, CodeOutdated:
 		return 3
 	case CodeBuild, CodeUpload:
 		return 4

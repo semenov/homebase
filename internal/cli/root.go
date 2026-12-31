@@ -16,13 +16,11 @@ import (
 	"github.com/semenov/homebase/internal/config"
 	"github.com/semenov/homebase/internal/detect"
 	"github.com/semenov/homebase/internal/proto"
+	"github.com/semenov/homebase/internal/version"
 )
 
 //go:embed docs.md
 var guide string
-
-// Version is set at build time (make sets it from git tags).
-var Version = "dev"
 
 func Main() int {
 	root := newRoot()
@@ -38,7 +36,7 @@ func newRoot() *cobra.Command {
 		Use:           "homebase [dir]",
 		Short:         "Run your projects: dev servers on your Mac, deploys to your server",
 		Args:          cobra.MaximumNArgs(1),
-		Version:       Version,
+		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -89,19 +87,19 @@ func newRoot() *cobra.Command {
 	}
 	addUpFlags(startC, &o)
 
-	version := &cobra.Command{
+	versionC := &cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			emit(map[string]string{"version": Version}, func(u *UI) { u.Line(Version) })
+			emit(map[string]string{"version": version.Version}, func(u *UI) { u.Line(version.Version) })
 		},
 	}
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
 		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(),
-		agentsCmd(), docsCmd(), version, proxyCmd(), tunnelCmd())
+		agentsCmd(), docsCmd(), versionC, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
 }
@@ -135,7 +133,7 @@ func helpText() string {
 			row(d.name, d.desc, width)
 		}
 	}
-	b.WriteString("\n  " + p.bold(p.fade("⌂ homebase")) + "  " + p.dim(Version) + "\n")
+	b.WriteString("\n  " + p.bold(p.fade("⌂ homebase")) + "  " + p.dim(version.Version) + "\n")
 	b.WriteString("  " + p.bold("Your projects: dev servers on your Mac, deploys to your server.") + "\n")
 	b.WriteString("  " + p.dim("Real URLs for both, one command each, never interactive.") + "\n\n")
 

@@ -466,6 +466,7 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     stack_not_detected      3     pass --start '<cmd>' (or add a Dockerfile to deploy)
     dependencies_missing    3     run the install command in the hint
     server_not_ready        3     the server lacks Docker or a proxy: server add --install
+    homebase_outdated       3     a newer homebase set up the server: update this one, see the hint
     build_failed            4     docker build failed; see logs
     upload_failed           4     the image didn't reach the server
     port_in_use             5     another program holds the port: --port N
@@ -488,6 +489,9 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
 
 ## Rules for agents
 
+- On `homebase_outdated`, update homebase on this computer (`brew update && brew upgrade
+  homebase`) and run the command again. Never remove or replace shipd on the server to get
+  around it: an older one loses settings of the deployed apps.
 - Prefer `homebase --json` over starting dev servers yourself, and `homebase deploy` over
   manual ssh/docker/nginx work.
 - Never run `homebase logs -f`; use `homebase logs -n 100` (or `--prod`).
@@ -513,7 +517,7 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     ~/Library/Logs/homebase/<name>.log    logs (also proxy.log)
 
 On the server: /usr/local/bin/shipd (homebase's helper, installed and updated
-automatically), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/
+automatically, never by an older homebase), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/
 (_path-<domain>.caddy for a domain split by path),
 containers ship-<app>-<release> on 127.0.0.1:20000-29999, volumes ship-<app>-* (a renamed
 app keeps the ones of its old name).

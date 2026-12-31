@@ -12,6 +12,7 @@ import (
 	"regexp"
 
 	"github.com/semenov/homebase/internal/proto"
+	"github.com/semenov/homebase/internal/version"
 )
 
 const acmeWebroot = "/var/www/ship-acme" // must be readable by the nginx workers
@@ -34,7 +35,7 @@ func Main(args []string) int {
 	var err error
 	switch cmd {
 	case "version":
-		fmt.Println("shipd")
+		fmt.Println("shipd " + version.Version) // homebase reads it before it replaces shipd
 		return 0
 	case "setup":
 		data, err = cmdSetup(rest)
