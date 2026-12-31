@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,14 +69,55 @@ type containerStats struct {
 	mem int64
 }
 
-// statsFor samples CPU and memory of the given containers in one docker call.
-// Memory comes from the container's cgroup without file cache when readable;
-// docker's value is the fallback.
+// overridable in tests
+var cpuSample = 500 * time.Millisecond
+
+// statsFor samples CPU and memory of the given containers. They come from the
+// containers' cgroups: memory without file cache, which docker doesn't tell, and
+// CPU because `docker stats` takes two seconds. It is the fallback for what
+// can't be read there (CPU with cgroup v1).
 func statsFor(containers []string) map[string]containerStats {
 	out := map[string]containerStats{}
 	if len(containers) == 0 {
 		return out
 	}
+	pids := containerPIDs(containers)
+	before, start := map[string]int64{}, time.Now()
+	for name, pid := range pids {
+		if used, ok := cgroupCPU(pid); ok {
+			before[name] = used
+		}
+	}
+	var rest []string
+	for _, name := range containers {
+		if _, ok := before[name]; !ok {
+			rest = append(rest, name)
+		}
+	}
+	if len(rest) > 0 {
+		out = dockerStats(rest)
+	}
+	if len(before) > 0 {
+		time.Sleep(cpuSample - time.Since(start))
+	}
+	for name, was := range before {
+		if used, ok := cgroupCPU(pids[name]); ok {
+			percent := float64(used-was) / float64(time.Since(start).Microseconds()) * 100
+			out[name] = containerStats{cpu: math.Round(percent*100) / 100}
+		}
+	}
+	for name, pid := range pids {
+		if mem, ok := cgroupMemory(pid); ok {
+			cs := out[name]
+			cs.mem = mem
+			out[name] = cs
+		}
+	}
+	return out
+}
+
+func dockerStats(containers []string) map[string]containerStats {
+	out := map[string]containerStats{}
 	args := append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, containers...)
 	raw, _ := output("docker", args...)
 	sc := bufio.NewScanner(strings.NewReader(raw))
@@ -88,13 +130,6 @@ func statsFor(containers []string) map[string]containerStats {
 		used, _, _ := strings.Cut(s.MemUsage, "/")
 		out[s.Name] = containerStats{cpu: cpu, mem: parseSize(used)}
 	}
-	for name, pid := range containerPIDs(containers) {
-		if mem, ok := cgroupMemory(pid); ok {
-			cs := out[name]
-			cs.mem = mem
-			out[name] = cs
-		}
-	}
 	return out
 }
 
@@ -102,10 +137,7 @@ func statsFor(containers []string) map[string]containerStats {
 func containerPIDs(containers []string) map[string]int {
 	out := map[string]int{}
 	args := append([]string{"inspect", "--format", "{{.Name}} {{.State.Pid}}"}, containers...)
-	raw, err := output("docker", args...)
-	if err != nil {
-		return out
-	}
+	raw, _ := output("docker", args...) // it fails if one is gone, but prints the others
 	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 {
@@ -125,19 +157,10 @@ func containerPIDs(containers []string) map[string]int {
 // it is close to process RSS. On v2 memory.stat's file includes shmem, so the
 // result is usage - file + shmem; on v1 it is usage - cache + shmem.
 func cgroupMemory(pid int) (int64, bool) {
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
-	if err != nil {
-		return 0, false
-	}
-	ver, rel, ok := parseProcCgroup(string(b))
+	ver, dir, ok := cgroupDir(pid)
 	if !ok {
 		return 0, false
 	}
-	root := cgroupRoot
-	if ver == 1 {
-		root = memoryCgroupMount()
-	}
-	dir := filepath.Join(root, strings.TrimPrefix(filepath.Clean("/"+rel), "/"))
 	usageFile := "memory.current"
 	if ver == 1 {
 		usageFile = "memory.usage_in_bytes"
@@ -154,7 +177,7 @@ func cgroupMemory(pid int) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	stat := parseMemoryStat(string(sb))
+	stat := parseStat(string(sb))
 	var file, shmem int64
 	if ver == 1 {
 		if file, ok = stat["total_cache"]; !ok {
@@ -177,6 +200,38 @@ func cgroupMemory(pid int) (int64, bool) {
 		held = 0
 	}
 	return held, true
+}
+
+// cgroupCPU returns the processor time a process's cgroup has used, in
+// microseconds. Only with cgroup v2.
+func cgroupCPU(pid int) (int64, bool) {
+	ver, dir, ok := cgroupDir(pid)
+	if !ok || ver != 2 {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "cpu.stat"))
+	if err != nil {
+		return 0, false
+	}
+	used, ok := parseStat(string(b))["usage_usec"]
+	return used, ok
+}
+
+// cgroupDir finds the folder of a process's (memory) cgroup.
+func cgroupDir(pid int) (version int, dir string, ok bool) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return 0, "", false
+	}
+	version, rel, ok := parseProcCgroup(string(b))
+	if !ok {
+		return 0, "", false
+	}
+	root := cgroupRoot
+	if version == 1 {
+		root = memoryCgroupMount()
+	}
+	return version, filepath.Join(root, strings.TrimPrefix(filepath.Clean("/"+rel), "/")), true
 }
 
 // parseProcCgroup picks the memory cgroup of a process from /proc/PID/cgroup.
@@ -204,8 +259,8 @@ func parseProcCgroup(s string) (version int, path string, ok bool) {
 	return 0, "", false
 }
 
-// parseMemoryStat reads cgroup memory.stat's key/byte pairs.
-func parseMemoryStat(s string) map[string]int64 {
+// parseStat reads the key/number pairs of a cgroup's *.stat files.
+func parseStat(s string) map[string]int64 {
 	out := map[string]int64{}
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Fields(line)

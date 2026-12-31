@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseProcCgroup(t *testing.T) {
@@ -33,7 +35,7 @@ func TestParseProcCgroup(t *testing.T) {
 }
 
 func TestParseMemoryStat(t *testing.T) {
-	stat := parseMemoryStat(`anon 25391104
+	stat := parseStat(`anon 25391104
 file 479313920
 kernel 8376320
 inactive_file 479277056
@@ -115,5 +117,57 @@ func TestCgroupMemoryWorkingSet(t *testing.T) {
 	write(filepath.Join(cgpg, "memory.stat"), "anon 5709824\nshmem 32473088\nfile 63668224\ninactive_file 23547904\nactive_file 7647232\n")
 	if got, ok := cgroupMemory(789); !ok || got != 74973184-63668224+32473088 {
 		t.Fatalf("postgres cgroupMemory = %d, %v; want %d, true", got, ok, 74973184-63668224+32473088)
+	}
+}
+
+func TestStatsFor(t *testing.T) {
+	oldProc, oldCgroup, oldSample := procRoot, cgroupRoot, cpuSample
+	t.Cleanup(func() { procRoot, cgroupRoot, cpuSample = oldProc, oldCgroup, oldSample })
+	dir := t.TempDir()
+	procRoot, cgroupRoot, cpuSample = filepath.Join(dir, "proc"), filepath.Join(dir, "cgroup"), 400*time.Millisecond
+	write := func(path, text string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	write(filepath.Join(procRoot, "11", "cgroup"), "0::/web\n")
+	web := filepath.Join(cgroupRoot, "web")
+	write(filepath.Join(web, "memory.current"), "1000\n")
+	write(filepath.Join(web, "memory.stat"), "file 300\nshmem 100\n")
+	write(filepath.Join(web, "cpu.stat"), "usage_usec 5000000\nuser_usec 1\n")
+	// web has a cgroup, old can only be asked of docker, gone has just stopped
+	fakeCommands(t, map[string]string{"docker": `case "$*" in
+inspect*) echo "/web 11"; echo "/old 0"; exit 1;;
+"stats --no-stream --format {{json .}} old gone") echo '{"Name":"old","CPUPerc":"1.50%","MemUsage":"2KiB / 1GiB"}';;
+*) echo "$*" >&2; exit 1;;
+esac`})
+	// it uses half a processor
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			write(filepath.Join(web, "cpu.stat.new"), fmt.Sprintf("usage_usec %d\n", 5000000+time.Since(start).Microseconds()/2))
+			os.Rename(filepath.Join(web, "cpu.stat.new"), filepath.Join(web, "cpu.stat"))
+		}
+	}()
+	got := statsFor([]string{"web", "old", "gone"})
+	close(stop)
+	<-stopped
+	if s := got["web"]; s.mem != 800 || s.cpu < 25 || s.cpu > 75 {
+		t.Errorf("web: %+v", s)
+	}
+	if s := got["old"]; s.mem != 2048 || s.cpu != 1.5 {
+		t.Errorf("old: %+v", s)
+	}
+	if _, ok := got["gone"]; ok || len(got) != 2 {
+		t.Errorf("got %v", got)
 	}
 }
