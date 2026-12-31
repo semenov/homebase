@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"bufio"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -46,12 +46,13 @@ func cmdHasImage(args []string) (any, error) {
 	return map[string]bool{"exists": imageExists(*image)}, nil
 }
 
-func appStatus(a *proto.App) *proto.AppStatus {
+// appStatus tells how an app is. all are the apps on the server.
+func appStatus(a *proto.App, all []*proto.App) *proto.AppStatus {
 	st := &proto.AppStatus{App: *a, State: "stopped"}
 	st.Database, _ = loadDB(a.Name)
 	st.Jobs = jobStatuses(a, 0)
 	st.Backup = backupStatus(a)
-	st.SharedWith = sharedWith(a)
+	st.SharedWith = sharedWith(a, all)
 	if a.Current == nil {
 		return st
 	}
@@ -73,7 +74,8 @@ func cmdStatus(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := appStatus(a)
+	all, _ := listApps()
+	st := appStatus(a, all)
 	fillResources([]*proto.AppStatus{st}, nil)
 	return st, nil
 }
@@ -90,10 +92,14 @@ func cmdList(args []string) (any, error) {
 	out := struct {
 		Server *proto.ServerInfo  `json:"server"`
 		Apps   []*proto.AppStatus `json:"apps"`
-	}{Server: serverInfo(cfg), Apps: []*proto.AppStatus{}}
-	for _, a := range apps {
-		out.Apps = append(out.Apps, appStatus(a))
-	}
+	}{Apps: make([]*proto.AppStatus, len(apps))}
+	parallel(len(apps)+1, func(i int) {
+		if i == len(apps) {
+			out.Server = serverInfo(cfg, len(apps))
+			return
+		}
+		out.Apps[i] = appStatus(apps[i], apps)
+	})
 	fillResources(out.Apps, out.Server)
 	hostResources(out.Server)
 	return out, nil
@@ -158,11 +164,7 @@ func redeploy(name string, args []string, pick func(*proto.App) (*proto.Release,
 	if err != nil {
 		return nil, err
 	}
-	a, err := loadApp(*app)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := lockApp(*app)
+	a, unlock, err := takeApp(*app)
 	if err != nil {
 		return nil, err
 	}
@@ -174,124 +176,6 @@ func redeploy(name string, args []string, pick func(*proto.App) (*proto.Release,
 	return release(cfg, a, rel.Image, rel.ContainerPort, *timeout, "")
 }
 
-// env: shipd env list|set|unset --app X [KEY=VALUE | KEY]...
-func cmdEnv(args []string) (any, error) {
-	if len(args) == 0 {
-		return nil, proto.Errf(proto.CodeUsage, "", "usage: env list|set|unset --app NAME ...")
-	}
-	op := args[0]
-	fs := newFlags("env " + op)
-	name := fs.String("app", "", "")
-	reveal := fs.Bool("reveal", false, "")
-	if err := parse(fs, args[1:]); err != nil {
-		return nil, err
-	}
-	if err := checkAppName(*name); err != nil {
-		return nil, err
-	}
-	path, err := ensureEnvFile(*name)
-	if err != nil {
-		return nil, err
-	}
-	env, order, err := readEnv(path)
-	if err != nil {
-		return nil, err
-	}
-	switch op {
-	case "list":
-	case "set":
-		for _, kv := range fs.Args() {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok || k == "" || strings.ContainsAny(k, " \t") {
-				return nil, proto.Errf(proto.CodeUsage, "use KEY=VALUE", "invalid assignment %q", kv)
-			}
-			if strings.ContainsAny(v, "\n\r") {
-				return nil, proto.Errf(proto.CodeUsage, "", "value of %s contains a newline, which docker env files do not support", k)
-			}
-			if _, exists := env[k]; !exists {
-				order = append(order, k)
-			}
-			env[k] = v
-		}
-	case "unset":
-		for _, k := range fs.Args() {
-			delete(env, k)
-		}
-	default:
-		return nil, proto.Errf(proto.CodeUsage, "", "unknown env operation %q", op)
-	}
-	if op != "list" {
-		if err := writeEnv(path, env, order); err != nil {
-			return nil, err
-		}
-	}
-	out := map[string]string{}
-	for k, v := range env {
-		if !*reveal {
-			v = "***"
-		}
-		out[k] = v
-	}
-	return map[string]any{"app": *name, "env": out}, nil
-}
-
-func writeEnv(path string, env map[string]string, order []string) error {
-	var b strings.Builder
-	for _, k := range order {
-		if v, ok := env[k]; ok {
-			b.WriteString(k + "=" + v + "\n")
-		}
-	}
-	return writeFileAtomic(path, []byte(b.String()), 0o600)
-}
-
-// setEnv sets (or with an empty value, removes) variables in the app's env file.
-func setEnv(app string, vars map[string]string) error {
-	path, err := ensureEnvFile(app)
-	if err != nil {
-		return err
-	}
-	env, order, err := readEnv(path)
-	if err != nil {
-		return err
-	}
-	for k, v := range vars {
-		if v == "" {
-			delete(env, k)
-			continue
-		}
-		if _, ok := env[k]; !ok {
-			order = append(order, k)
-		}
-		env[k] = v
-	}
-	return writeEnv(path, env, order)
-}
-
-func readEnv(path string) (map[string]string, []string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	env := map[string]string{}
-	var order []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, _ := strings.Cut(line, "=")
-		if _, ok := env[k]; !ok {
-			order = append(order, k)
-		}
-		env[k] = v
-	}
-	return env, order, sc.Err()
-}
-
 func cmdDestroy(args []string) (any, error) {
 	fs := newFlags("destroy")
 	name := fs.String("app", "", "")
@@ -299,11 +183,7 @@ func cmdDestroy(args []string) (any, error) {
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
-	a, err := loadApp(*name)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := lockApp(*name)
+	a, unlock, err := takeApp(*name)
 	if err != nil {
 		return nil, err
 	}
@@ -346,10 +226,7 @@ func cmdDestroy(args []string) (any, error) {
 
 	res := map[string]any{"app": a.Name, "destroyed": true, "data_deleted": *data}
 	db, _ := loadDB(a.Name)
-	var volumes []string
-	for _, v := range a.Volumes {
-		volumes = append(volumes, volumeName(volumePrefix(a), v))
-	}
+	volumes := volumeNames(a)
 	if !*data {
 		// keep the app record (without releases), env, database and volumes so a
 		// later deploy picks them up again and `destroy --data` can still find them
@@ -377,9 +254,15 @@ func cmdDestroy(args []string) (any, error) {
 			return nil, err
 		}
 	}
+	var warnings []string
 	for _, v := range volumes {
 		progress("Removing volume %s", v)
-		combined("docker", "volume", "rm", v)
+		if out, err := combined("docker", "volume", "rm", "-f", v); err != nil { // -f: it may never have been created
+			warnings = append(warnings, fmt.Sprintf("the volume %s is still there; delete it on the server with docker volume rm %s (%s)", v, v, tail(out, 1)))
+		}
+	}
+	if len(warnings) > 0 {
+		res["warnings"] = warnings
 	}
 	if err := os.RemoveAll(appDir(a.Name)); err != nil {
 		return nil, err

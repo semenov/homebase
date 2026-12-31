@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"context"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +56,7 @@ func checkJobs(jobs []proto.Job) error {
 		if strings.TrimSpace(j.Command) == "" {
 			return proto.Errf(proto.CodeConfig, "", "job %q has no command", j.Name)
 		}
-		if j.Memory != "" && (!memoryRe.MatchString(j.Memory) || memoryBytes(j.Memory) < 6<<20) {
+		if j.Memory != "" && !validMemory(j.Memory) {
 			return proto.Errf(proto.CodeConfig, `use a size like "256m" or "4g" (at least 6m)`, "job %q: invalid memory limit %q", j.Name, j.Memory)
 		}
 		if j.Timeout != "" {
@@ -207,30 +207,27 @@ func jobContainers(app, job string, all bool) []string {
 	return strings.Fields(out)
 }
 
+// lockJob keeps a job from running. It gives up when it is running already.
 func lockJob(app, job string) (func(), bool) {
-	if err := os.MkdirAll(jobsDir(app), 0o700); err != nil {
-		return nil, false
+	for try := 0; ; try++ { // jobRunning takes the lock for a moment to look
+		unlock, err := lockFile(jobFile(app, job, ".lock"), tryOnly)
+		if err == nil || err != errLocked || try == 20 {
+			return unlock, err == nil
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	f, err := os.OpenFile(jobFile(app, job, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, false
-	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		f.Close()
-		return nil, false
-	}
-	return func() { f.Close() }, true
 }
 
 func jobRunning(app, job string) bool {
 	if _, err := os.Stat(jobFile(app, job, ".lock")); err != nil {
 		return false
 	}
-	unlock, ok := lockJob(app, job)
-	if ok {
+	// shared, so that two who look at once don't take each other for the job
+	unlock, err := lockFile(jobFile(app, job, ".lock"), tryRead)
+	if err == nil {
 		unlock()
 	}
-	return !ok
+	return err != nil
 }
 
 // runningJob returns a job of a that is running, or "".
@@ -372,10 +369,6 @@ func cmdJob(args []string) (any, error) {
 // jobExec runs a job to its end. systemd starts it.
 func jobExec(app string, j proto.Job) (any, error) {
 	unlock, ok := lockJob(app, j.Name)
-	for try := 0; !ok && try < 20; try++ { // `status` takes the lock for a moment to look
-		time.Sleep(100 * time.Millisecond)
-		unlock, ok = lockJob(app, j.Name)
-	}
 	if !ok {
 		return nil, proto.Errf(proto.CodeLocked, "", "job %q is already running", j.Name)
 	}
@@ -397,7 +390,7 @@ func jobExec(app string, j proto.Job) (any, error) {
 			return nil, err
 		}
 		if state != proto.RunOK {
-			return nil, proto.Errf(proto.CodeContainer, "", "job %s of %s: %s", j.Name, app, firstNonEmpty(msg, state))
+			return nil, proto.Errf(proto.CodeContainer, "", "job %s of %s: %s", j.Name, app, cmp.Or(msg, state))
 		}
 		return run, nil
 	}
@@ -470,13 +463,6 @@ func jobExec(app string, j proto.Job) (any, error) {
 
 func usesImage(a *proto.App, image string) bool {
 	return a.Current != nil && a.Current.Image == image || a.Previous != nil && a.Previous.Image == image
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // startJob starts the job in the app's current image. It returns the image and
@@ -573,7 +559,7 @@ func jobLogs(args []string) error {
 		if *follow {
 			dargs = append(dargs, "-f")
 		}
-		cmd = exec.CommandContext(context.Background(), "docker", append(dargs, container)...)
+		cmd = exec.Command("docker", append(dargs, container)...)
 	} else {
 		if _, err := os.Stat(runLog(a.Name, j.Name, id)); err != nil {
 			return proto.Errf(proto.CodeUsage, "", "run %s has no output", id)

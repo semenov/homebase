@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -28,14 +28,9 @@ import (
 // A snapshot contains the app's folder in backupStage, with a manifest that
 // tells where everything is, and the backup paths in the docker volumes.
 const (
-	backupDir       = stateDir + "/backup"
-	backupRepoDir   = backupDir + "/repo"
-	backupKeyFile   = backupDir + "/key"
-	backupStage     = backupDir + "/stage"
-	backupStateFile = backupDir + "/state.json"
-	snapshotUnit    = "ship-snapshots"
-	staleBackup     = 48 * time.Hour
-	testEvery       = 7 * 24 * time.Hour
+	snapshotUnit = "ship-snapshots"
+	staleBackup  = 48 * time.Hour
+	testEvery    = 7 * 24 * time.Hour
 
 	kindNightly = "nightly"
 	kindManual  = "manual"
@@ -116,14 +111,11 @@ func readBackupState() *backupState {
 }
 
 func updateBackupState(change func(*backupState)) error {
-	f, err := os.OpenFile(backupStateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockFile(backupStateFile+".lock", waitTurn)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
+	defer unlock()
 	st := readBackupState()
 	change(st)
 	return writeJSON(backupStateFile, st)
@@ -140,15 +132,11 @@ func (st *backupState) app(a *proto.App) *appBackups {
 
 // lockBackups keeps backups, tests and restores from running at the same time.
 func lockBackups() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(backupDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	unlock, err := lockFile(filepath.Join(backupDir, "lock"), tryOnly)
+	if err == errLocked {
+		err = proto.Errf(proto.CodeLocked, "wait for it to finish and run the command again", "another backup or restore is running on the server")
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		f.Close()
-		return nil, proto.Errf(proto.CodeLocked, "wait for it to finish and run the command again", "another backup or restore is running on the server")
-	}
-	return func() { f.Close() }, nil
+	return unlock, err
 }
 
 func backupError(err error) error {
@@ -235,25 +223,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 `
-	changed := false
-	for name, content := range map[string]string{snapshotUnit + ".service": service, snapshotUnit + ".timer": timer} {
-		p := filepath.Join(systemdDir, name)
-		if b, err := os.ReadFile(p); err == nil && string(b) == content {
-			continue
-		}
-		changed = true
-		if err := writeFileAtomic(p, []byte(content), 0o644); err != nil {
-			return err
-		}
-	}
-	if _, err := output("systemctl", "is-active", snapshotUnit+".timer"); err == nil && !changed {
-		return nil
-	}
-	combined("systemctl", "daemon-reload")
-	if out, err := combined("systemctl", "enable", "--now", snapshotUnit+".timer"); err != nil {
-		return errors.New(tail(out, 3))
-	}
-	return nil
+	return installTimer(snapshotUnit, service, timer)
 }
 
 // cleanBackupPaths checks backup paths and drops those inside another one.
@@ -371,6 +341,9 @@ func backupRun(repo *restic.Repo, app, kind string) (any, error) {
 	var failed []string
 	var logs strings.Builder
 	for _, a := range apps {
+		if a = appByID(backupID(a)); a == nil {
+			continue
+		}
 		progress("Backing up %s", a.Name)
 		s, err := snapshotApp(repo, a, kind, nil)
 		now := time.Now().UTC()
@@ -406,6 +379,18 @@ func backupRun(repo *restic.Repo, app, kind string) (any, error) {
 		return nil, &proto.Error{Code: proto.CodeBackup, Message: "backups failed: " + strings.Join(failed, ", "), Logs: strings.TrimSpace(logs.String())}
 	}
 	return map[string]any{"snapshots": done}, nil
+}
+
+// appByID returns the app as it is now, nil if it is gone. A run over all apps
+// takes long enough for them to be deployed, renamed or removed meanwhile.
+func appByID(id string) *proto.App {
+	apps, _ := listApps()
+	for _, a := range apps {
+		if backupID(a) == id {
+			return a
+		}
+	}
+	return nil
 }
 
 // scan collects what is under a backup path.
@@ -467,9 +452,13 @@ func hasSQLiteHeader(p string) bool {
 		return false
 	}
 	defer f.Close()
+	return isSQLite(f)
+}
+
+func isSQLite(f *os.File) bool {
 	b := make([]byte, len(sqliteMagic))
-	n, _ := f.Read(b)
-	return n == len(b) && string(b) == sqliteMagic
+	_, err := io.ReadFull(f, b)
+	return err == nil && string(b) == sqliteMagic
 }
 
 // volumeDir is the folder of the docker volume behind a container path.
@@ -612,7 +601,7 @@ func snapshotApp(repo *restic.Repo, a *proto.App, kind string, extra []string) (
 	} else if d != nil {
 		progress("  Dumping the Postgres database %s", d.Name)
 		dump := filepath.Join(stage, "postgres.dump")
-		if err := dumpDB(d.Name, dump); err != nil {
+		if err := dumpDB(d.Name, dump, "-Z0"); err != nil {
 			return nil, err
 		}
 		if fi, err := os.Stat(dump); err == nil {
@@ -702,20 +691,6 @@ func stageSQLite(src, dst string, damaged bool) error {
 	}
 	st := before.Sys().(*syscall.Stat_t)
 	return errors.Join(os.Chown(dst, int(st.Uid), int(st.Gid)), os.Chmod(dst, before.Mode().Perm()), os.Chtimes(dst, before.ModTime(), before.ModTime()))
-}
-
-func dumpDB(name, dst string) error {
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	var stderr strings.Builder
-	cmd := exec.Command("docker", "exec", pgContainer, "pg_dump", "-U", "postgres", "-Fc", "-Z0", name)
-	cmd.Stdout, cmd.Stderr = f, &stderr
-	if err := errors.Join(cmd.Run(), f.Close()); err != nil {
-		return &proto.Error{Code: proto.CodeDatabase, Message: "pg_dump failed", Logs: tail(stderr.String(), 10)}
-	}
-	return nil
 }
 
 // backupStatus is what status shows about an app's backups, nil when the

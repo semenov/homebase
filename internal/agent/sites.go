@@ -3,14 +3,11 @@ package agent
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/semenov/homebase/internal/proto"
 )
@@ -166,32 +163,10 @@ func domainConflict(a, o *proto.App, d string) error {
 
 // routedApps are the apps the proxy serves, without the named ones.
 func routedApps(except ...string) ([]*proto.App, error) {
-	entries, err := os.ReadDir(appsDir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	var apps []*proto.App
-	for _, e := range entries {
-		if !e.IsDir() || slices.Contains(except, e.Name()) {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(appDir(e.Name()), "app.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		var a proto.App
-		if err == nil {
-			err = json.Unmarshal(b, &a)
-		}
-		if err != nil {
-			// leaving it out would drop its routes from a shared domain
-			return nil, fmt.Errorf("cannot read the record of app %q: %w", e.Name(), err)
-		}
-		if a.Current != nil && !a.Private && a.Domain != "" {
-			apps = append(apps, &a)
-		}
-	}
-	return apps, nil
+	apps, err := readApps(except...) // leaving out a broken one would drop its routes from a shared domain
+	return slices.DeleteFunc(apps, func(a *proto.App) bool {
+		return a.Current == nil || a.Private || a.Domain == ""
+	}), err
 }
 
 // siteChanges compares the config files with the planned sites. It returns
@@ -287,36 +262,12 @@ func applyFiles(changes map[string][]byte, activate func() error) error {
 // moment would write the old route back.
 func lockProxy() (func(), error) { return lockServer("proxy.lock") }
 
-// lockServer takes a lock shared by all apps on the server, waiting for its
-// turn. The func releases it; calling it again does nothing.
-func lockServer(file string) (func(), error) {
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filepath.Join(stateDir, file), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return func() { f.Close() }, nil
-}
-
-// sharedWith lists the other apps on a's domains.
-func sharedWith(a *proto.App) []proto.SharedApp {
+// sharedWith lists those of the apps that are on a's domains.
+func sharedWith(a *proto.App, apps []*proto.App) []proto.SharedApp {
 	if a.Private || a.Domain == "" {
 		return nil
 	}
 	var out []proto.SharedApp
-	apps, _ := listApps()
 	for _, o := range apps {
 		if o.Name == a.Name || o.Current == nil {
 			continue

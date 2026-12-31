@@ -75,11 +75,43 @@ func openVolume(a *proto.App, volume string) (*os.Root, error) {
 	if out, err := combined("docker", "volume", "create", name); err != nil {
 		return nil, &proto.Error{Code: proto.CodeContainer, Message: "cannot create volume " + name, Logs: tail(out, 5)}
 	}
-	dir, err := output("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", name)
+	dir, err := mountpoint(name)
 	if err != nil {
 		return nil, err
 	}
-	return os.OpenRoot(strings.TrimSpace(dir))
+	return os.OpenRoot(dir)
+}
+
+// volumeNames are the docker volumes of an app, in the order of its paths.
+func volumeNames(a *proto.App) []string {
+	var out []string
+	for _, v := range a.Volumes {
+		out = append(out, volumeName(volumePrefix(a), v))
+	}
+	return out
+}
+
+// mountpoints returns the folders of docker volumes, of those that exist.
+func mountpoints(names ...string) map[string]string {
+	dirs := map[string]string{}
+	if len(names) == 0 {
+		return dirs
+	}
+	// it fails if one is missing, but prints the others
+	out, _ := output("docker", append([]string{"volume", "inspect", "--format", "{{.Name}} {{.Mountpoint}}"}, names...)...)
+	for _, line := range strings.Split(out, "\n") {
+		if name, dir, ok := strings.Cut(line, " "); ok {
+			dirs[name] = dir
+		}
+	}
+	return dirs
+}
+
+func mountpoint(name string) (string, error) {
+	if dir := mountpoints(name)[name]; dir != "" {
+		return dir, nil
+	}
+	return "", proto.Errf(proto.CodeContainer, "", "docker does not say where the volume %s is", name)
 }
 
 func cmdVolume(args []string) (any, error) {
@@ -129,9 +161,10 @@ func volumeList(app, p string, recursive bool) (any, error) {
 		return map[string]any{"app": a.Name, "path": p, "volumes": orEmpty(a.Volumes), "files": files}
 	}
 	if p == "" {
-		for _, v := range a.Volumes {
-			files = append(files, proto.VolumeFile{Path: v, Dir: true,
-				Size: dirBytes("/var/lib/docker/volumes/" + volumeName(volumePrefix(a), v) + "/_data")})
+		names := volumeNames(a)
+		sizes := volumeSizes(names)
+		for i, v := range a.Volumes {
+			files = append(files, proto.VolumeFile{Path: v, Dir: true, Size: sizes[names[i]]})
 		}
 		return res(), nil
 	}
@@ -213,15 +246,13 @@ func readPlan(r io.Reader) (*proto.PushPlan, error) {
 	return &plan, nil
 }
 
-func isSQLite(root *os.Root, name string) bool {
+func isSQLiteIn(root *os.Root, name string) bool {
 	f, err := root.Open(name)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, len(sqliteMagic))
-	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == sqliteMagic
+	return isSQLite(f)
 }
 
 func nonEmpty(root *os.Root, name string) bool {
@@ -235,9 +266,9 @@ func volumeBegin(app, p string, volumes []string, dir bool) (any, error) {
 		return nil, err
 	}
 	// check the path before anything is created for a new app
-	known := &proto.App{Name: app}
-	if have, err := loadApp(app); err == nil {
-		known = have
+	known, _, err := loadOrNew(app)
+	if err != nil {
+		return nil, err
 	}
 	if err := addVolumes(known, volumes); err != nil {
 		return nil, err
@@ -299,12 +330,9 @@ func volumeBegin(app, p string, volumes []string, dir bool) (any, error) {
 		}
 		res.Files = append(res.Files, f)
 	}
-	var st syscall.Statfs_t
-	if syscall.Statfs(root.Name(), &st) == nil {
-		if free := int64(st.Bavail) * int64(st.Bsize); need > 0 && need > free-diskReserve {
-			return nil, proto.Errf(proto.CodeUpload, "free some space or get a bigger disk; a file that replaces another needs room for both",
-				"not enough disk space on the server: %.1f GB to upload, %.1f GB free", float64(need)/1e9, float64(free)/1e9)
-		}
+	if free := diskFree(root.Name()); need > 0 && need > free-diskReserve {
+		return nil, proto.Errf(proto.CodeUpload, "free some space or get a bigger disk; a file that replaces another needs room for both",
+			"not enough disk space on the server: %.1f GB to upload, %.1f GB free", float64(need)/1e9, float64(free)/1e9)
 	}
 	return res, nil
 }
@@ -312,30 +340,23 @@ func volumeBegin(app, p string, volumes []string, dir bool) (any, error) {
 // volumeApp loads the app for an upload. Before the first deploy there is no
 // app yet: this creates its record, which the deploy then picks up.
 func volumeApp(name string, volumes []string) (*proto.App, error) {
-	a, err := loadApp(name)
-	var pe *proto.Error
-	isNew := errors.As(err, &pe) && pe.Code == proto.CodeNotFound
-	if err != nil && !isNew {
+	a, isNew, err := loadOrNew(name)
+	if err != nil {
 		return nil, err
 	}
 	if !isNew && !slices.ContainsFunc(volumes, func(v string) bool { return !slices.Contains(a.Volumes, path.Clean(v)) }) {
 		return a, nil
 	}
-	if isNew {
-		if owner := dataOwner(name); owner != "" {
-			return nil, renamedError(name, owner)
-		}
-		if len(volumes) == 0 {
-			return nil, proto.Errf(proto.CodeConfig, `add it under [deploy] in homebase.toml: volumes = ["/data"]`, "app %q has no volumes", name)
-		}
+	if isNew && len(volumes) == 0 {
+		return nil, proto.Errf(proto.CodeConfig, `add it under [deploy] in homebase.toml: volumes = ["/data"]`, "app %q has no volumes", name)
 	}
 	unlock, err := lockApp(name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if a, err = loadApp(name); err != nil { // as of the lock
-		a = &proto.App{Name: name, HealthPath: "/"}
+	if a, _, err = loadOrNew(name); err != nil { // as of the lock
+		return nil, err
 	}
 	if err := addVolumes(a, volumes); err != nil {
 		return nil, err
@@ -354,14 +375,14 @@ func volumeRecv(app, p string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(appDir(a.Name), "upload.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockFile(filepath.Join(appDir(a.Name), "upload.lock"), tryOnly)
+	if err == errLocked {
+		err = proto.Errf(proto.CodeLocked, "wait for it; after a lost connection that takes up to a minute", "another upload to %q is in progress", a.Name)
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return nil, proto.Errf(proto.CodeLocked, "wait for it; after a lost connection that takes up to a minute", "another upload to %q is in progress", a.Name)
-	}
+	defer unlock()
 	root, err := openVolume(a, volume)
 	if err != nil {
 		return nil, err
@@ -430,18 +451,11 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err := loadApp(app)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := lockApp(a.Name)
+	a, unlock, err := takeApp(app)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if a, err = loadApp(app); err != nil {
-		return nil, err
-	}
 	volume, rel, err := volumeFor(a, p)
 	if err != nil {
 		return nil, err
@@ -475,7 +489,7 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 		m := move{f: f, name: name, replaces: err == nil}
 		if m.replaces {
 			replaced++
-			if _, err := root.Stat(name + "-wal"); err == nil && isSQLite(root, name) {
+			if _, err := root.Stat(name + "-wal"); err == nil && isSQLiteIn(root, name) {
 				openDB = path.Join(volume, name)
 			}
 		}
@@ -497,9 +511,8 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 
 	stopped := false
 	if restart && running && len(moves) > 0 {
-		progress("Stopping the app")
-		if out, err := combined("docker", "stop", "-t", "30", a.Current.Container); err != nil {
-			return nil, &proto.Error{Code: proto.CodeContainer, Message: "cannot stop the app", Logs: tail(out, 5)}
+		if err := stopApp(a); err != nil {
+			return nil, err
 		}
 		stopped = true
 	}
@@ -519,8 +532,8 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 				return err
 			}
 			// a leftover write-ahead log belongs to the old database
-			if m.replaces && isSQLite(root, part) {
-				for _, s := range []string{"-wal", "-shm", "-journal"} {
+			if m.replaces && isSQLiteIn(root, part) {
+				for _, s := range sqliteSidecars {
 					if !incoming[m.name+s] {
 						root.Remove(m.name + s)
 					}
@@ -534,13 +547,7 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 		return nil
 	}()
 	if stopped {
-		progress("Starting the app")
-		if out, serr := combined("docker", "start", a.Current.Container); serr != nil && err == nil {
-			err = &proto.Error{Code: proto.CodeContainer, Message: "the app did not start again", Logs: tail(out, 10)}
-		}
-		if err == nil {
-			err = waitRestarted(a)
-		}
+		err = startApp(a, err, "the app did not start again")
 	}
 	if err != nil {
 		return nil, err
@@ -549,11 +556,29 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 		"unchanged": len(plan.Files) - len(moves), "restarted": stopped, "running": running}, nil
 }
 
-func waitRestarted(a *proto.App) error {
-	if answers(a.Current, a.HealthPath, 90*time.Second) {
-		return nil
+// stopApp stops an app while its files are replaced.
+func stopApp(a *proto.App) error {
+	progress("Stopping the app")
+	if out, err := combined("docker", "stop", "-t", "30", a.Current.Container); err != nil {
+		return &proto.Error{Code: proto.CodeContainer, Message: "cannot stop the app", Logs: tail(out, 5)}
 	}
-	return &proto.Error{Code: proto.CodeHealth, Message: "the files are in place, but the app does not answer", Hint: "see `homebase logs --prod`", Logs: containerLogs(a.Current.Container, 40)}
+	return nil
+}
+
+// startApp starts it again, also after replacing the files failed with err. It
+// returns err, or what is wrong with the app: failed if it does not start.
+func startApp(a *proto.App, err error, failed string) error {
+	progress("Starting the app")
+	out, serr := combined("docker", "start", a.Current.Container)
+	switch {
+	case err != nil:
+		return err
+	case serr != nil:
+		return &proto.Error{Code: proto.CodeContainer, Message: failed, Logs: tail(out, 10)}
+	case !answers(a.Current, a.HealthPath, 90*time.Second):
+		return &proto.Error{Code: proto.CodeHealth, Message: "the files are in place, but the app does not answer", Hint: "see `homebase logs --prod`", Logs: containerLogs(a.Current.Container, 40)}
+	}
+	return nil
 }
 
 func owner(root *os.Root, name string) (int, int) {
@@ -670,9 +695,9 @@ func ownSeededVolumes(a *proto.App, image string) error {
 	for _, v := range a.Volumes {
 		probeName := "ship-owner-" + a.Name + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		out, err := combined("docker", "create", "--name", probeName, "-v", probeName+":"+v, "--entrypoint", "x", image)
-		dir, derr := output("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", probeName)
+		dir, derr := mountpoint(probeName)
 		var st syscall.Stat_t
-		serr := syscall.Stat(strings.TrimSpace(dir), &st)
+		serr := syscall.Stat(dir, &st)
 		combined("docker", "rm", "-f", probeName)
 		combined("docker", "volume", "rm", probeName)
 		if err := errors.Join(err, derr, serr); err != nil {

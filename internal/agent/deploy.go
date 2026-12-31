@@ -3,14 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
-	"os"
 	"os/exec"
 	"os/signal"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,27 +23,35 @@ const (
 	portRangeEnd   = proto.AppPortEnd
 )
 
+// settings are what a deploy sets in the app's record. Those that are "" keep
+// what the app has; lists are JSON, to tell an empty one from none.
+type settings struct {
+	domain, health, memory, public, stopFirst string
+	paths, ports, jobs, backup                string
+	volumes, aliases                          stringList
+}
+
 func cmdDeploy(args []string) (any, error) {
 	fs := newFlags("deploy")
 	name := fs.String("app", "", "")
 	image := fs.String("image", "", "")
 	port := fs.Int("port", 0, "container port")
-	domain := fs.String("domain", "", "")
-	health := fs.String("health", "", "")
 	releaseCmd := fs.String("release-cmd", "", "command run in the new image before traffic switches")
-	memory := fs.String("memory", "", `memory limit like "256m"; "none" removes it`)
-	var volumes, aliases stringList
-	fs.Var(&volumes, "volume", "container path backed by a persistent volume (repeatable)")
-	fs.Var(&aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
-	pathsJSON := fs.String("paths", "", "the only paths the app answers on its domains, as JSON; [] = all")
-	portsJSON := fs.String("ports", "", "public ports that go straight to the container, as JSON; [] = none")
-	stopFirst := fs.String("stop-first", "", `"true": stop the old release before the new one starts; "" keeps what the app has`)
 	check := fs.Bool("check", false, "only check the settings (before the image is built)")
-	public := fs.String("public", "", `"true", "false", or "" to keep what the app has (a new app is public)`)
-	jobsJSON := fs.String("jobs", "", "scheduled jobs as JSON; they replace the app's jobs")
-	backupJSON := fs.String("backup", "", "paths in volumes to back up, as JSON; null: not decided")
 	ip := fs.String("ip", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
+	var s settings
+	fs.StringVar(&s.domain, "domain", "", "")
+	fs.StringVar(&s.health, "health", "", "")
+	fs.StringVar(&s.memory, "memory", "", `memory limit like "256m"; "none" removes it`)
+	fs.StringVar(&s.public, "public", "", `"true" or "false" (a new app is public)`)
+	fs.StringVar(&s.stopFirst, "stop-first", "", `"true": stop the old release before the new one starts`)
+	fs.StringVar(&s.paths, "paths", "", "the only paths the app answers on its domains; [] = all")
+	fs.StringVar(&s.ports, "ports", "", "public ports that go straight to the container; [] = none")
+	fs.StringVar(&s.jobs, "jobs", "", "scheduled jobs; they replace the app's jobs")
+	fs.StringVar(&s.backup, "backup", "", "paths in volumes to back up; null: not decided")
+	fs.Var(&s.volumes, "volume", "container path backed by a persistent volume (repeatable)")
+	fs.Var(&s.aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -70,124 +75,13 @@ func cmdDeploy(args []string) (any, error) {
 		}
 		defer unlock()
 	}
-
-	a, err := loadApp(*name)
-	var pe *proto.Error
-	if errors.As(err, &pe) && pe.Code == proto.CodeNotFound {
-		if owner := dataOwner(*name); owner != "" {
-			return nil, renamedError(*name, owner)
-		}
-		a, err = &proto.App{Name: *name, HealthPath: "/"}, nil
-	}
+	a, _, err := loadOrNew(*name)
 	if err != nil {
 		return nil, err
 	}
-	var warnings []string
-	if a.Private != (*public == "false") && *public != "" {
-		a.Private = !a.Private
-		if a.Private && a.Domain != "" && a.Current != nil {
-			warnings = append(warnings, "the app is private now: "+strings.Join(append([]string{a.Domain}, a.Aliases...), ", ")+" no longer reaches it")
-		}
-		a.Aliases = nil // domains and private names don't mix
-	}
-	if *pathsJSON != "" {
-		var paths []string
-		if err := json.Unmarshal([]byte(*pathsJSON), &paths); err != nil {
-			return nil, proto.Errf(proto.CodeUsage, "", "invalid --paths: %v", err)
-		}
-		if a.Paths, err = proto.CleanPaths(paths); err != nil {
-			return nil, err
-		}
-	}
-	if a.Private {
-		if *domain != "" {
-			return nil, proto.Errf(proto.CodeConfig, "remove the domain, or public = false", "a private app has no domain")
-		}
-		if err := checkPrivateName(a.Name); err != nil {
-			return nil, err
-		}
-		if len(a.Paths) > 0 {
-			return nil, proto.Errf(proto.CodeConfig, "remove `paths`, or public = false", "a private app has no domain to share")
-		}
-		a.Domain, a.TLS = "", false
-	} else if *domain != "" {
-		a.Domain = normDomain(*domain)
-		if err := checkDomain(a.Domain); err != nil {
-			return nil, err
-		}
-	}
-	if a.Domain == "" && !a.Private {
-		if a.Domain, err = defaultDomain(cfg, a.Name); err != nil {
-			return nil, err
-		}
-	}
-	// a domain that was an alias and is now the main one stays only once
-	a.Aliases = slices.DeleteFunc(a.Aliases, func(d string) bool { return d == a.Domain })
-	if _, err := addAliases(a, aliases); err != nil {
+	warnings, err := s.apply(cfg, a)
+	if err != nil {
 		return nil, err
-	}
-	if err := checkDomainsFree(a); err != nil {
-		return nil, err
-	}
-	if *health != "" {
-		if _, _, err := proto.PortHealth(*health); err != nil {
-			return nil, err
-		}
-		a.HealthPath = *health
-	}
-	if *portsJSON != "" {
-		var ports []string
-		if err := json.Unmarshal([]byte(*portsJSON), &ports); err != nil {
-			return nil, proto.Errf(proto.CodeUsage, "", "invalid --ports: %v", err)
-		}
-		if a.Ports, err = proto.CleanPorts(ports); err != nil {
-			return nil, err
-		}
-	}
-	if err := checkPortsFree(a); err != nil {
-		return nil, err
-	}
-	if *stopFirst != "" {
-		a.StopFirst = *stopFirst == "true"
-	}
-	switch {
-	case *memory == "none":
-		a.Memory = ""
-	case *memory != "":
-		if !memoryRe.MatchString(*memory) || memoryBytes(*memory) < 6<<20 {
-			return nil, proto.Errf(proto.CodeConfig, `use a size like "256m" or "1g" (at least 6m)`, "invalid memory limit %q", *memory)
-		}
-		a.Memory = strings.ToLower(*memory)
-	}
-	if err := addVolumes(a, volumes); err != nil {
-		return nil, err
-	}
-	if *jobsJSON != "" {
-		var jobs []proto.Job
-		if err := json.Unmarshal([]byte(*jobsJSON), &jobs); err != nil {
-			return nil, proto.Errf(proto.CodeUsage, "", "invalid --jobs: %v", err)
-		}
-		if err := checkJobs(jobs); err != nil {
-			return nil, err
-		}
-		a.Jobs = jobs
-	}
-	if *backupJSON != "" {
-		var paths []string
-		if err := json.Unmarshal([]byte(*backupJSON), &paths); err != nil {
-			return nil, proto.Errf(proto.CodeUsage, "", "invalid --backup: %v", err)
-		}
-		if paths != nil {
-			if paths, err = cleanBackupPaths(a, paths); err != nil {
-				return nil, err
-			}
-		}
-		for _, p := range a.BackupPaths {
-			if !slices.ContainsFunc(paths, func(n string) bool { return p == n || strings.HasPrefix(p, n+"/") }) {
-				warnings = append(warnings, p+" is no longer backed up: it is not in `backup` in homebase.toml")
-			}
-		}
-		a.BackupPaths = paths
 	}
 	if *check {
 		return map[string]string{"app": a.Name}, nil
@@ -212,6 +106,131 @@ func cmdDeploy(args []string) (any, error) {
 	res.Jobs = jobStatuses(a, 0)
 	res.Warnings = append(warnings, res.Warnings...)
 	return res, nil
+}
+
+// apply checks the settings and puts them into a, which is not saved here.
+func (s *settings) apply(cfg *serverConfig, a *proto.App) (warnings []string, err error) {
+	if a.Private != (s.public == "false") && s.public != "" {
+		a.Private = !a.Private
+		if a.Private && a.Domain != "" && a.Current != nil {
+			warnings = append(warnings, "the app is private now: "+strings.Join(append([]string{a.Domain}, a.Aliases...), ", ")+" no longer reaches it")
+		}
+		a.Aliases = nil // domains and private names don't mix
+	}
+	if s.paths != "" {
+		paths, err := parseList[string]("paths", s.paths)
+		if err != nil {
+			return nil, err
+		}
+		if a.Paths, err = proto.CleanPaths(paths); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.applyNames(cfg, a); err != nil {
+		return nil, err
+	}
+	if s.health != "" {
+		if _, _, err := proto.PortHealth(s.health); err != nil {
+			return nil, err
+		}
+		a.HealthPath = s.health
+	}
+	if s.ports != "" {
+		ports, err := parseList[string]("ports", s.ports)
+		if err != nil {
+			return nil, err
+		}
+		if a.Ports, err = proto.CleanPorts(ports); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkPortsFree(a); err != nil {
+		return nil, err
+	}
+	if s.stopFirst != "" {
+		a.StopFirst = s.stopFirst == "true"
+	}
+	if s.memory == "none" {
+		a.Memory = ""
+	} else if s.memory != "" {
+		if !validMemory(s.memory) {
+			return nil, proto.Errf(proto.CodeConfig, `use a size like "256m" or "1g" (at least 6m)`, "invalid memory limit %q", s.memory)
+		}
+		a.Memory = strings.ToLower(s.memory)
+	}
+	if err := addVolumes(a, s.volumes); err != nil {
+		return nil, err
+	}
+	if s.jobs != "" {
+		jobs, err := parseList[proto.Job]("jobs", s.jobs)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkJobs(jobs); err != nil {
+			return nil, err
+		}
+		a.Jobs = jobs
+	}
+	if s.backup != "" {
+		paths, err := parseList[string]("backup", s.backup)
+		if err != nil {
+			return nil, err
+		}
+		if paths != nil {
+			if paths, err = cleanBackupPaths(a, paths); err != nil {
+				return nil, err
+			}
+		}
+		for _, p := range a.BackupPaths {
+			if !slices.ContainsFunc(paths, func(n string) bool { return p == n || strings.HasPrefix(p, n+"/") }) {
+				warnings = append(warnings, p+" is no longer backed up: it is not in `backup` in homebase.toml")
+			}
+		}
+		a.BackupPaths = paths
+	}
+	return warnings, nil
+}
+
+// applyNames sets the app's domain and aliases, or the names of a private app,
+// and checks that no other app has them.
+func (s *settings) applyNames(cfg *serverConfig, a *proto.App) (err error) {
+	switch {
+	case a.Private:
+		if s.domain != "" {
+			return proto.Errf(proto.CodeConfig, "remove the domain, or public = false", "a private app has no domain")
+		}
+		if err := checkPrivateName(a.Name); err != nil {
+			return err
+		}
+		if len(a.Paths) > 0 {
+			return proto.Errf(proto.CodeConfig, "remove `paths`, or public = false", "a private app has no domain to share")
+		}
+		a.Domain, a.TLS = "", false
+	case s.domain != "":
+		a.Domain = normDomain(s.domain)
+		if err := checkDomain(a.Domain); err != nil {
+			return err
+		}
+	case a.Domain == "":
+		if a.Domain, err = defaultDomain(cfg, a.Name); err != nil {
+			return err
+		}
+	}
+	// a domain that was an alias and is now the main one stays only once
+	a.Aliases = slices.DeleteFunc(a.Aliases, func(d string) bool { return d == a.Domain })
+	if _, err := addAliases(a, s.aliases); err != nil {
+		return err
+	}
+	return checkDomainsFree(a)
+}
+
+// parseList reads a JSON list from a flag; null gives nil.
+func parseList[T any](flag, s string) ([]T, error) {
+	var list []T
+	if err := json.Unmarshal([]byte(s), &list); err != nil {
+		return nil, proto.Errf(proto.CodeUsage, "", "invalid --%s: %v", flag, err)
+	}
+	return list, nil
 }
 
 // addVolumes adds container paths to the app's persistent volumes. They are
@@ -402,7 +421,8 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		}
 	}
 	pruneImages(a)
-	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	apps, _ := listApps()
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its
@@ -488,20 +508,6 @@ func waitHealthy(rel *proto.Release, health string, timeout time.Duration) *prot
 		return proto.Errf(proto.CodeHealth, "check the logs below; the app must listen on 0.0.0.0", "the app did not accept a %s connection on port %d within %s", strings.ToUpper(kind), port, timeout)
 	}
 	return proto.Errf(proto.CodeHealth, hint, "app did not answer HTTP on %s within %s", health, timeout)
-}
-
-func ensureEnvFile(app string) (string, error) {
-	dir := appDir(app)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "env")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
-	if err != nil {
-		return "", err
-	}
-	f.Close()
-	return path, nil
 }
 
 // lockPorts serializes picking a host port, waiting for its turn. A port is

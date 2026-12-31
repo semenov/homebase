@@ -26,13 +26,12 @@ const (
 	pgContainer  = "ship-postgres"
 	pgImage      = "postgres:17-alpine"
 	pgVolume     = "ship-postgres-data"
-	pgAdminFile  = stateDir + "/postgres.json"
-	backupsDir   = stateDir + "/backups"
 	keepBackups  = 7
 	backupUnit   = "ship-backup"
-	systemdDir   = "/etc/systemd/system"
 	releaseLimit = 10 * time.Minute
 )
+
+var systemdDir = "/etc/systemd/system" // overridable in tests
 
 func ensureNetwork() error {
 	if exec.Command("docker", "network", "inspect", shipNetwork).Run() == nil {
@@ -136,12 +135,9 @@ func cmdDB(args []string) (any, error) {
 	case "add":
 		return dbAdd(*name)
 	case "info":
-		d, err := loadDB(*name)
+		d, err := requireDB(*name)
 		if err != nil {
 			return nil, err
-		}
-		if d == nil {
-			return nil, proto.Errf(proto.CodeNotFound, "create one with `homebase db add`", "app %q has no database", *name)
 		}
 		return map[string]any{"database": d, "backups": listBackups(*name)}, nil
 	case "shell":
@@ -197,7 +193,7 @@ REVOKE ALL ON DATABASE "%[1]s" FROM PUBLIC;`, ident, pw)); err != nil {
 	}
 	d := &proto.Database{Engine: "postgres", Name: ident, User: ident, Host: pgContainer, CreatedAt: time.Now().UTC()}
 	url := fmt.Sprintf("postgres://%s:%s@%s:5432/%s?sslmode=disable", ident, pw, pgContainer, ident)
-	if err := setEnv(app, map[string]string{"DATABASE_URL": url}); err != nil {
+	if _, err := changeEnv(app, []string{"DATABASE_URL=" + url}, nil); err != nil {
 		return nil, err
 	}
 	if err := writeJSON(dbFile(app), d); err != nil {
@@ -254,23 +250,32 @@ func backupDB(app string, d *proto.Database) (*proto.Backup, error) {
 	}
 	now := time.Now().UTC()
 	path := filepath.Join(dir, now.Format("20060102-150405")+".dump")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	progress("Dumping database %s", d.Name)
+	if err := dumpDB(d.Name, path); err != nil {
+		return nil, err
+	}
+	pruneBackups(dir)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	progress("Dumping database %s", d.Name)
-	var stderr bytes.Buffer
-	cmd := exec.Command("docker", "exec", pgContainer, "pg_dump", "-U", "postgres", "-Fc", d.Name)
-	cmd.Stdout, cmd.Stderr = f, &stderr
-	err = cmd.Run()
-	f.Close()
-	if err != nil {
-		os.Remove(path)
-		return nil, &proto.Error{Code: proto.CodeDatabase, Message: "pg_dump failed", Logs: tail(stderr.String(), 10)}
-	}
-	pruneBackups(dir)
-	fi, _ := os.Stat(path)
 	return &proto.Backup{App: app, Path: path, Size: fi.Size(), CreatedAt: now}, nil
+}
+
+// dumpDB writes a dump of a database to a new file.
+func dumpDB(name, dst string, flags ...string) error {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("docker", append(append([]string{"exec", pgContainer, "pg_dump", "-U", "postgres", "-Fc"}, flags...), name)...)
+	cmd.Stdout, cmd.Stderr = f, &stderr
+	if err := errors.Join(cmd.Run(), f.Close()); err != nil {
+		os.Remove(dst)
+		return &proto.Error{Code: proto.CodeDatabase, Message: "pg_dump failed", Logs: tail(stderr.String(), 10)}
+	}
+	return nil
 }
 
 func listBackups(app string) []proto.Backup {
@@ -355,18 +360,27 @@ func dbRestore(app string) (any, error) {
 func installBackupTimer() error {
 	service := "[Unit]\nDescription=ship nightly database backups\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/shipd db backup-all\n"
 	timer := "[Unit]\nDescription=ship nightly database backups\n\n[Timer]\nOnCalendar=*-*-* 03:30:00\nRandomizedDelaySec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
-	svcPath := filepath.Join(systemdDir, backupUnit+".service")
-	if b, err := os.ReadFile(svcPath); err == nil && string(b) == service {
+	return installTimer(backupUnit, service, timer)
+}
+
+// installTimer writes a timer and the service it starts, and turns it on.
+func installTimer(unit, service, timer string) error {
+	changed := false
+	for _, f := range []struct{ name, content string }{{unit + ".service", service}, {unit + ".timer", timer}} {
+		p := filepath.Join(systemdDir, f.name)
+		if b, err := os.ReadFile(p); err == nil && string(b) == f.content {
+			continue
+		}
+		changed = true
+		if err := writeFileAtomic(p, []byte(f.content), 0o644); err != nil {
+			return err
+		}
+	}
+	if _, err := output("systemctl", "is-active", unit+".timer"); err == nil && !changed {
 		return nil
 	}
-	if err := os.WriteFile(svcPath, []byte(service), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(systemdDir, backupUnit+".timer"), []byte(timer), 0o644); err != nil {
-		return err
-	}
 	combined("systemctl", "daemon-reload")
-	if out, err := combined("systemctl", "enable", "--now", backupUnit+".timer"); err != nil {
+	if out, err := combined("systemctl", "enable", "--now", unit+".timer"); err != nil {
 		return errors.New(tail(out, 3))
 	}
 	return nil

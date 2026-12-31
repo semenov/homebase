@@ -125,24 +125,22 @@ func cmdAlias(args []string) (any, error) {
 	if err := parse(fs, args[1:]); err != nil {
 		return nil, err
 	}
-	a, err := loadApp(*name)
-	if err != nil {
-		return nil, err
-	}
-	var changed []string
-	var warnings []string
-	if op != "list" {
+	var a *proto.App
+	var err error
+	var changed, warnings []string
+	if op == "list" {
+		if a, err = loadApp(*name); err != nil {
+			return nil, err
+		}
+	} else {
 		if len(fs.Args()) == 0 {
 			return nil, proto.Errf(proto.CodeUsage, "", "alias %s needs a domain", op)
 		}
-		unlock, err := lockApp(a.Name)
-		if err != nil {
+		var unlock func()
+		if a, unlock, err = takeApp(*name); err != nil {
 			return nil, err
 		}
 		defer unlock()
-		if a, err = loadApp(*name); err != nil { // as of the lock
-			return nil, err
-		}
 		switch op {
 		case "add":
 			if changed, err = addAliases(a, fs.Args()); err != nil {
@@ -169,34 +167,33 @@ func cmdAlias(args []string) (any, error) {
 			return nil, proto.Errf(proto.CodeUsage, "", "unknown alias operation %q", op)
 		}
 		if len(changed) > 0 {
-			if a.Current != nil && a.Private {
-				// docker can't change the names of a running container, so this
-				// replaces it, like a restart
-				cfg, err := loadServer("")
-				if err != nil {
-					return nil, err
-				}
-				if _, err := release(cfg, a, a.Current.Image, a.Current.ContainerPort, 60*time.Second, ""); err != nil {
-					return nil, err
-				}
-			} else if a.Current != nil {
-				cfg, err := loadServer("")
-				if err != nil {
-					return nil, err
-				}
-				w, err := routeAndSave(cfg, a)
-				if err != nil {
-					return nil, err
-				}
-				warnings = append(warnings, w...)
-			}
-			a.UpdatedAt = time.Now().UTC()
-			if err := saveApp(a); err != nil {
+			w, err := saveNames(a)
+			if err != nil {
 				return nil, err
 			}
+			warnings = append(warnings, w...)
 		}
 	}
 	return map[string]any{"app": a.Name, "url": a.URL, "domain": a.Domain, "aliases": orEmpty(a.Aliases), "changed": orEmpty(changed), "warnings": warnings}, nil
+}
+
+// saveNames makes a running app answer at its new names, and saves it.
+func saveNames(a *proto.App) (warnings []string, err error) {
+	a.UpdatedAt = time.Now().UTC()
+	if a.Current == nil {
+		return nil, saveApp(a)
+	}
+	cfg, err := loadServer("")
+	if err != nil {
+		return nil, err
+	}
+	if a.Private {
+		// docker can't change the names of a running container, so this
+		// replaces it, like a restart
+		_, err := release(cfg, a, a.Current.Image, a.Current.ContainerPort, 60*time.Second, "")
+		return nil, err
+	}
+	return routeAndSave(cfg, a)
 }
 
 func orEmpty(s []string) []string {
@@ -232,18 +229,7 @@ func cmdRename(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err := loadApp(*from)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := loadApp(*to); err == nil {
-		return nil, proto.Errf(proto.CodeConfig, "pick another name, or remove that app first (homebase destroy -a "+*to+")",
-			"an app named %q already exists", *to)
-	}
-	if owner := dataOwner(*to); owner != "" && owner != a.Name {
-		return nil, proto.Errf(proto.CodeConfig, "pick another name", "the name %q is still used by the data of app %q (it was renamed)", *to, owner)
-	}
-	unlockOld, err := lockApp(a.Name)
+	a, unlockOld, err := takeApp(*from)
 	if err != nil {
 		return nil, err
 	}
@@ -262,8 +248,14 @@ func cmdRename(args []string) (any, error) {
 			os.RemoveAll(newDir)
 		}
 	}()
-	if a, err = loadApp(*from); err != nil { // as of the lock
+	if _, err := loadApp(*to); err == nil {
+		return nil, proto.Errf(proto.CodeConfig, "pick another name, or remove that app first (homebase destroy -a "+*to+")",
+			"an app named %q already exists", *to)
+	} else if !isNotFound(err) {
 		return nil, err
+	}
+	if owner := dataOwner(*to); owner != "" && owner != a.Name {
+		return nil, proto.Errf(proto.CodeConfig, "pick another name", "the name %q is still used by the data of app %q (it was renamed)", *to, owner)
 	}
 
 	if job := runningJob(a); job != "" {
@@ -307,7 +299,12 @@ func cmdRename(args []string) (any, error) {
 	}
 
 	// the new record's files: env and database link (copied, so a failure
-	// below leaves the old app untouched)
+	// below leaves the old app untouched). No env change may get lost in between.
+	unlockEnv, err := lockEnv(a.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockEnv()
 	for _, f := range []string{"env", "db.json"} {
 		b, err := os.ReadFile(filepath.Join(appDir(a.Name), f))
 		if errors.Is(err, os.ErrNotExist) {
@@ -401,7 +398,8 @@ func cmdRename(args []string) (any, error) {
 	if err := syncJobs(&n); err != nil {
 		warnings = append(warnings, "its jobs could not be scheduled: "+err.Error())
 	}
-	os.RemoveAll(appDir(a.Name)) // the lock is held through the open file
+	os.RemoveAll(appDir(a.Name)) // the locks are held through the open files
+	unlockEnv()
 	unlockProxy()
 	if !n.Private && n.Current != nil {
 		// with nginx, https on the old domain can pause while certbot runs
@@ -420,10 +418,7 @@ func cmdRename(args []string) (any, error) {
 		unpublish(a.Name)
 	}
 
-	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Private: n.Private, Domain: n.Domain, Aliases: n.Aliases, URL: n.URL, TLS: n.TLS, Warnings: warnings}
-	for _, v := range n.Volumes {
-		res.Volumes = append(res.Volumes, volumeName(volumePrefix(&n), v))
-	}
+	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Private: n.Private, Domain: n.Domain, Aliases: n.Aliases, URL: n.URL, TLS: n.TLS, Volumes: volumeNames(&n), Warnings: warnings}
 	if db, _ := loadDB(n.Name); db != nil {
 		res.Database = db.Name
 	}

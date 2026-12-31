@@ -86,14 +86,27 @@ func applySites(cfg *serverConfig, apps []*proto.App, changed *proto.App, gone [
 func reroute(cfg *serverConfig) {
 	apps, _ := listApps()
 	for _, a := range apps {
-		if a.Current == nil || a.Private {
-			continue
-		}
-		progress("Re-routing %s", a.Name)
-		if _, err := routeAndSave(cfg, a); err != nil {
+		if err := rerouteApp(cfg, a.Name); err != nil {
 			progress("  failed: %v", err)
 		}
 	}
+}
+
+func rerouteApp(cfg *serverConfig, name string) error {
+	unlock, err := lockFile(appLock(name), waitTurn) // a deploy may be going on
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	a, err := loadApp(name)
+	if isNotFound(err) || err == nil && (a.Current == nil || a.Private) {
+		return nil
+	}
+	if err == nil {
+		progress("Re-routing %s", a.Name)
+		_, err = routeAndSave(cfg, a)
+	}
+	return err
 }
 
 // routeAndSave routes an app to its current release and saves it.

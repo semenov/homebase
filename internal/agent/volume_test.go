@@ -69,7 +69,8 @@ func TestPartIDFollowsTheFile(t *testing.T) {
 	f := proto.PushFile{Size: 5, Mtime: time.Unix(100, 1)}
 	g := f
 	g.Mtime = time.Unix(100, 2)
-	if partID("a", f) != partID("a", f) || partID("a", f) == partID("b", f) || partID("a", f) == partID("a", g) {
+	same := f
+	if partID("a", f) != partID("a", same) || partID("a", f) == partID("b", f) || partID("a", f) == partID("a", g) {
 		t.Error("a changed file must not continue an old upload")
 	}
 }

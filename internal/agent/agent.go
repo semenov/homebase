@@ -9,19 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
-	"syscall"
 
 	"github.com/semenov/homebase/internal/proto"
 )
 
-const (
-	stateDir    = "/var/lib/ship"
-	appsDir     = stateDir + "/apps"
-	acmeWebroot = "/var/www/ship-acme" // must be readable by the nginx workers
-	serverFile  = stateDir + "/server.json"
-)
+const acmeWebroot = "/var/www/ship-acme" // must be readable by the nginx workers
 
 var appNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$`)
 
@@ -144,85 +137,4 @@ func checkAppName(name string) error {
 		return proto.Errf(proto.CodeConfig, "use lowercase letters, digits and dashes (max 42 chars)", "invalid app name %q", name)
 	}
 	return nil
-}
-
-func appDir(name string) string { return filepath.Join(appsDir, name) }
-
-func loadApp(name string) (*proto.App, error) {
-	if err := checkAppName(name); err != nil {
-		return nil, err
-	}
-	b, err := os.ReadFile(filepath.Join(appDir(name), "app.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, proto.Errf(proto.CodeNotFound, "run `homebase ls` to see deployed apps", "app %q is not deployed on this server", name)
-	}
-	if err != nil {
-		return nil, err
-	}
-	var a proto.App
-	if err := json.Unmarshal(b, &a); err != nil {
-		return nil, err
-	}
-	return &a, nil
-}
-
-func saveApp(a *proto.App) error {
-	dir := appDir(a.Name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return writeJSON(filepath.Join(dir, "app.json"), a)
-}
-
-func writeJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, b, 0o600)
-}
-
-func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// lockApp serializes mutating operations on one app. The returned func releases the lock.
-func lockApp(name string) (func(), error) {
-	dir := appDir(name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, proto.Errf(proto.CodeLocked, "wait for the other deploy to finish and retry", "another operation on %q is in progress", name)
-	}
-	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
-}
-
-func listApps() ([]*proto.App, error) {
-	entries, err := os.ReadDir(appsDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var apps []*proto.App
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if a, err := loadApp(e.Name()); err == nil {
-			apps = append(apps, a)
-		}
-	}
-	return apps, nil
 }

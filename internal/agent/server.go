@@ -94,11 +94,11 @@ func cmdSetup(args []string) (any, error) {
 		}
 		reroute(cfg)
 	}
-	return serverInfo(cfg), nil
+	apps, _ := listApps()
+	return serverInfo(cfg, len(apps)), nil
 }
 
-func serverInfo(cfg *serverConfig) *proto.ServerInfo {
-	apps, _ := listApps()
+func serverInfo(cfg *serverConfig, apps int) *proto.ServerInfo {
 	docker, _ := output("docker", "version", "--format", "{{.Server.Version}}")
 	var version []byte
 	if cfg.proxy() == proxyCaddy {
@@ -118,7 +118,7 @@ func serverInfo(cfg *serverConfig) *proto.ServerInfo {
 		NginxDir:     cfg.NginxDir,
 		SSLListen:    cfg.SSLListen,
 		Docker:       strings.TrimSpace(docker),
-		Apps:         len(apps),
+		Apps:         apps,
 	}
 }
 

@@ -3,13 +3,13 @@ package agent
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +40,9 @@ func parseSize(s string) int64 {
 	}[m[2]]
 	return int64(n * mult)
 }
+
+// validMemory tells whether docker accepts s as a memory limit.
+func validMemory(s string) bool { return memoryRe.MatchString(s) && memoryBytes(s) >= 6<<20 }
 
 // memoryBytes converts a docker memory limit ("256m") to bytes.
 func memoryBytes(s string) int64 {
@@ -241,33 +244,43 @@ func memoryCgroupMount() string {
 	return fallback
 }
 
+// dirBytes is the size of a folder, 0 if it can't be read.
 func dirBytes(path string) int64 {
-	out, err := output("du", "-sb", path)
-	if err != nil {
-		return 0
-	}
-	n, _ := strconv.ParseInt(strings.Fields(out)[0], 10, 64)
+	// du fails when a file is deleted while it counts, but still prints the sum
+	out, _ := output("du", "-sb", path)
+	size, _, _ := strings.Cut(out, "\t")
+	n, _ := strconv.ParseInt(size, 10, 64)
 	return n
 }
 
-func volumeBytes(a *proto.App) int64 {
-	var total int64
-	for _, v := range a.Volumes {
-		total += dirBytes("/var/lib/docker/volumes/" + volumeName(volumePrefix(a), v) + "/_data")
+// volumeSizes returns the sizes of docker volumes by name.
+func volumeSizes(names []string) map[string]int64 {
+	dirs := mountpoints(names...)
+	sizes := make([]int64, len(names))
+	parallel(len(names), func(i int) {
+		if dir := dirs[names[i]]; dir != "" {
+			sizes[i] = dirBytes(dir)
+		}
+	})
+	out := map[string]int64{}
+	for i, n := range names {
+		out[n] = sizes[i]
 	}
-	return total
+	return out
 }
 
-func databaseBytes(d *proto.Database) int64 {
-	if d == nil {
-		return 0
+// databaseSizes returns the sizes of Postgres databases by name.
+func databaseSizes(names []string) map[string]int64 {
+	out := map[string]int64{}
+	if len(names) == 0 {
+		return out
 	}
-	out, err := psql(fmt.Sprintf("SELECT pg_database_size('%s');", d.Name))
-	if err != nil {
-		return 0
+	rows, _ := psql("SELECT datname, pg_database_size(datname) FROM pg_database WHERE datname IN ('" + strings.Join(names, "', '") + "');")
+	for _, line := range strings.Split(rows, "\n") {
+		name, size, _ := strings.Cut(line, "|")
+		out[name], _ = strconv.ParseInt(size, 10, 64)
 	}
-	n, _ := strconv.ParseInt(out, 10, 64)
-	return n
+	return out
 }
 
 // oomKills counts out-of-memory kills of a container since t, from docker's
@@ -282,24 +295,41 @@ func oomKills(container string, since time.Time) int {
 }
 
 // fillResources adds resource usage to app statuses, and when server is given
-// also the shared Postgres usage (one docker stats call for all).
+// also the shared Postgres usage. It asks once for all of them, since each
+// question takes a while.
 func fillResources(sts []*proto.AppStatus, server *proto.ServerInfo) {
-	var names []string
+	var containers, volumes, databases []string
 	for _, st := range sts {
 		if st.Current != nil && st.State == "running" {
-			names = append(names, st.Current.Container)
+			containers = append(containers, st.Current.Container)
+		}
+		volumes = append(volumes, volumeNames(&st.App)...)
+		if st.Database != nil {
+			databases = append(databases, st.Database.Name)
 		}
 	}
-	postgres := false
-	if server != nil {
-		if cst, err := inspectContainer(pgContainer); err == nil && cst.Status == "running" {
-			names = append(names, pgContainer)
-			postgres = true
+	var stats map[string]containerStats
+	var volumeBytes, databaseBytes map[string]int64
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if server != nil {
+			if cst, err := inspectContainer(pgContainer); err == nil && cst.Status == "running" {
+				containers = append(containers, pgContainer)
+			}
 		}
-	}
-	stats := statsFor(names)
+		stats = statsFor(containers)
+	})
+	wg.Go(func() { volumeBytes = volumeSizes(volumes) })
+	wg.Go(func() { databaseBytes = databaseSizes(databases) })
+	wg.Wait()
 	for _, st := range sts {
-		r := &proto.Resources{MemLimitBytes: memoryBytes(st.Memory), VolumeBytes: volumeBytes(&st.App), DatabaseBytes: databaseBytes(st.Database)}
+		r := &proto.Resources{MemLimitBytes: memoryBytes(st.Memory)}
+		for _, v := range volumeNames(&st.App) {
+			r.VolumeBytes += volumeBytes[v]
+		}
+		if st.Database != nil {
+			r.DatabaseBytes = databaseBytes[st.Database.Name]
+		}
 		if st.Current != nil {
 			if cs, ok := stats[st.Current.Container]; ok {
 				r.CPUPercent, r.MemBytes = cs.cpu, cs.mem
@@ -307,10 +337,8 @@ func fillResources(sts []*proto.AppStatus, server *proto.ServerInfo) {
 		}
 		st.Resources = r
 	}
-	if postgres {
-		if cs, ok := stats[pgContainer]; ok {
-			server.Postgres = &proto.Resources{CPUPercent: cs.cpu, MemBytes: cs.mem}
-		}
+	if cs, ok := stats[pgContainer]; ok && server != nil {
+		server.Postgres = &proto.Resources{CPUPercent: cs.cpu, MemBytes: cs.mem}
 	}
 }
 

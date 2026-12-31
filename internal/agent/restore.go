@@ -78,11 +78,9 @@ func unpack(repo *restic.Repo, s *restic.Snapshot) (_ *unpacked, err error) {
 			u.remove()
 		}
 	}()
-	dir, err := output("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", u.name)
-	if err != nil {
+	if u.dir, err = mountpoint(u.name); err != nil {
 		return nil, err
 	}
-	u.dir = strings.TrimSpace(dir)
 	progress("Unpacking the backup of %s (%s)", s.Time.UTC().Format("2006-01-02 15:04 UTC"), humanSize(s.Bytes()))
 	if _, err := repo.RunJSON(showProgress("unpacked"), "restore", s.ID, "--target", u.dir, "--verify"); err != nil {
 		return nil, backupError(err)
@@ -227,6 +225,9 @@ func testAndRecord(repo *restic.Repo, a *proto.App, id string) (*proto.BackupChe
 func testDue(repo *restic.Repo, apps []*proto.App) {
 	st := readBackupState()
 	for _, a := range apps {
+		if a = appByID(backupID(a)); a == nil {
+			continue
+		}
 		r := st.Apps[backupID(a)]
 		if r == nil || r.Last == nil || r.TriedTest != nil && r.TestError == "" && time.Since(*r.TriedTest) < testEvery {
 			continue
@@ -245,20 +246,9 @@ func testDue(repo *restic.Repo, apps []*proto.App) {
 func backupRestore(repo *restic.Repo, name, id string, withEnv bool) (any, error) {
 	// finish also when the connection drops
 	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
-	if err := checkAppName(name); err != nil {
+	a, isNew, err := loadOrNew(name)
+	if err != nil {
 		return nil, err
-	}
-	a, err := loadApp(name)
-	var pe *proto.Error
-	isNew := errors.As(err, &pe) && pe.Code == proto.CodeNotFound
-	if err != nil && !isNew {
-		return nil, err
-	}
-	if isNew {
-		if owner := dataOwner(name); owner != "" {
-			return nil, renamedError(name, owner)
-		}
-		a = &proto.App{Name: name}
 	}
 	s, err := findSnapshot(repo, a, id)
 	if err != nil {
@@ -269,18 +259,20 @@ func backupRestore(repo *restic.Repo, name, id string, withEnv bool) (any, error
 		return nil, err
 	}
 	defer u.remove()
-	if isNew {
-		if a, err = u.record(name); err != nil {
-			return nil, err
-		}
-	}
 	unlock, err := lockApp(name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if !isNew { // as of the lock
-		if a, err = loadApp(name); err != nil {
+	was := isNew
+	if a, isNew, err = loadOrNew(name); err != nil { // as of the lock
+		return nil, err
+	}
+	if isNew != was {
+		return nil, proto.Errf(proto.CodeLocked, "run the command again", "app %q was created or removed while its backup was unpacked", name)
+	}
+	if isNew {
+		if a, err = u.record(name); err != nil {
 			return nil, err
 		}
 	}
@@ -332,9 +324,8 @@ func backupRestore(repo *restic.Repo, name, id string, withEnv bool) (any, error
 		defer unlock()
 	}
 	if a.Current != nil {
-		progress("Stopping the app")
-		if out, err := combined("docker", "stop", "-t", "30", a.Current.Container); err != nil {
-			return nil, &proto.Error{Code: proto.CodeContainer, Message: "cannot stop the app", Logs: tail(out, 5)}
+		if err := stopApp(a); err != nil {
+			return nil, err
 		}
 	}
 	progress("Putting the data in place")
@@ -348,15 +339,10 @@ func backupRestore(repo *restic.Repo, name, id string, withEnv bool) (any, error
 		err = saveApp(a)
 	}
 	if a.Current != nil {
-		progress("Starting the app")
-		if out, serr := combined("docker", "start", a.Current.Container); serr != nil && err == nil {
-			err = &proto.Error{Code: proto.CodeContainer, Message: "the backup is restored, but the app did not start", Logs: tail(out, 10)}
-		}
-		if err == nil {
-			err = waitRestarted(a)
-		}
+		err = startApp(a, err, "the backup is restored, but the app did not start")
 	}
 	if err != nil {
+		var pe *proto.Error
 		if sid, ok := res["safety_snapshot"].(string); ok && errors.As(err, &pe) {
 			pe.Hint = strings.TrimPrefix(pe.Hint+"; go back to the state before with `homebase backup restore "+a.Name+" --at "+sid[:8]+" --yes`", "; ")
 		}
@@ -563,22 +549,31 @@ func (u *unpacked) install(a *proto.App, d *proto.Database) (err error) {
 // installEnv writes the backup's env. An app that is deployed keeps its
 // DATABASE_URL: its database has the password in it.
 func (u *unpacked) installEnv(app string, env map[string]string, isNew bool) error {
+	unlock, err := lockEnv(app)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	file, err := ensureEnvFile(app)
 	if err != nil {
 		return err
 	}
-	b, err := os.ReadFile(filepath.Join(u.stage, "env"))
+	saved := filepath.Join(u.stage, "env")
+	b, err := os.ReadFile(saved)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || isNew {
-		return errors.Join(err, writeFileAtomic(file, b, 0o600))
+	if err != nil {
+		return err
+	}
+	if isNew {
+		return writeFileAtomic(file, b, 0o600)
 	}
 	cur, _, err := readEnv(file)
 	if err != nil {
 		return err
 	}
-	_, order, err := readEnv(filepath.Join(u.stage, "env"))
+	_, order, err := readEnv(saved)
 	if err != nil {
 		return err
 	}

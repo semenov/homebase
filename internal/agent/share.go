@@ -19,11 +19,6 @@ import (
 // server runs on the Mac as its user and must not be reachable from the
 // internet. dropShares removes what they left behind.
 
-const (
-	sharesDir   = stateDir + "/shares"
-	tunnelsFile = stateDir + "/tunnels.json"
-)
-
 var ssPIDRe = regexp.MustCompile(`pid=(\d+)`)
 
 // dropShares removes the routes, records and tunnel sessions of shares. It is
