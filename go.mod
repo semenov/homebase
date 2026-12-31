@@ -2,6 +2,8 @@ module github.com/semenov/homebase
 
 go 1.27.1
 
+toolchain go1.27.5
+
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/moby/patternmatcher v0.6.1

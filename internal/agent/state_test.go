@@ -221,7 +221,7 @@ func TestEnv(t *testing.T) {
 	if _, err := changeEnv("web", []string{"K7=new", "Z="}, order[1:]); err != nil {
 		t.Fatal(err)
 	}
-	if env, err = changeEnv("web", []string{"B=2", "A=1", "B=3"}, []string{order[0], "Z", "nope"}); err != nil {
+	if _, err = changeEnv("web", []string{"B=2", "A=1", "B=3"}, []string{order[0], "Z", "nope"}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(envPath("web"))
