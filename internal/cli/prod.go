@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,11 +32,7 @@ func resolveServer(cfg *config.Config, d *config.Deploy) (string, error) {
 	if cfg.Remote != nil {
 		def = cfg.Remote.Host
 	}
-	var fromProject string
-	if d != nil {
-		fromProject = d.Server
-	}
-	s := firstNonEmpty(flagServer, fromProject, os.Getenv("HOMEBASE_SERVER"), os.Getenv("SHIP_SERVER"), def)
+	s := cmp.Or(flagServer, d.Server, os.Getenv("HOMEBASE_SERVER"), os.Getenv("SHIP_SERVER"), def)
 	if s == "" {
 		return "", errf(CodeConfig, "add your server once: homebase server add user@host (or pass --server user@host)", "no server yet")
 	}
@@ -46,18 +44,10 @@ func resolveServer(cfg *config.Config, d *config.Deploy) (string, error) {
 func appName(cfg *config.Config, dir string, proj *config.Project) (string, error) {
 	name := flagApp
 	if name == "" && proj != nil {
-		if proj.Deploy != nil {
-			name = proj.Deploy.Name
-		}
-		name = firstNonEmpty(name, proj.Name)
+		name = cmp.Or(proj.Settings().Name, proj.Name)
 	}
 	if name == "" {
-		for _, n := range cfg.Names() {
-			if cfg.Servers[n].Dir == dir {
-				name = n
-				break
-			}
-		}
+		name = registeredAs(cfg, dir)
 	}
 	if name == "" {
 		if name, err := nameFromDir(dir); err != nil || len(name) <= 42 {
@@ -66,6 +56,16 @@ func appName(cfg *config.Config, dir string, proj *config.Project) (string, erro
 		return config.ShipAppName(dir), nil // app names are at most 42 characters
 	}
 	return name, nil
+}
+
+// registeredAs is the name of the dev server registered for a folder, or "".
+func registeredAs(cfg *config.Config, dir string) string {
+	for _, n := range cfg.Names() {
+		if cfg.Servers[n].Dir == dir {
+			return n
+		}
+	}
+	return ""
 }
 
 // prodTarget resolves the server and app for commands on the deployed app.
@@ -78,11 +78,7 @@ func prodTarget() (*Remote, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var d *config.Deploy
-	if proj != nil {
-		d = proj.Deploy
-	}
-	server, err := resolveServer(cfg, d)
+	server, err := resolveServer(cfg, proj.Settings())
 	if err != nil {
 		return nil, "", err
 	}
@@ -353,6 +349,11 @@ With --data they are deleted too (the database gets a final backup in
 			if err := r.Agent(nil, &res, a...); err != nil {
 				return err
 			}
+			var warnings []string
+			list, _ := res["warnings"].([]any)
+			for _, w := range list {
+				warnings = append(warnings, fmt.Sprint(w))
+			}
 			emit(res, func(u *UI) {
 				u.Off("%s is gone from %s", app, r.Target)
 				if v, ok := res["kept_volumes"]; ok {
@@ -367,6 +368,7 @@ With --data they are deleted too (the database gets a final backup in
 				if _, ok := res["kept_volumes"]; ok || res["kept_database"] != nil {
 					u.Para("A new deploy picks them up again. Delete them with `homebase destroy -a %s --data --yes`.", app)
 				}
+				warnLines(u, warnings)
 			})
 			return nil
 		},
@@ -456,15 +458,11 @@ func runEnv(op string, args []string, reveal, noRestart bool) error {
 		}
 		step("Updated [env] in %s %s", short(filepath.Join(dir, config.ProjectFile)), errPalette.dim("(committed with the project: no secrets here)"))
 		if names := serversFor(cfg, dir); len(names) == 1 && !noRestart && stateName(launchdStatus(names[0])) == "running" {
-			s := cfg.Servers[names[0]]
-			if err := syncFromProject(s); err != nil {
-				return err
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := syncFromProject(cfg, names[0]); err != nil {
 				return err
 			}
 			step("Restarting %s on this Mac", names[0])
-			if err := restartLocal(names[0], s, 60*time.Second); err != nil {
+			if err := restartLocal(names[0], cfg.Servers[names[0]], 60*time.Second); err != nil {
 				return err
 			}
 			restarted = true
@@ -602,8 +600,10 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 				return err
 			}
 			if !noDefault {
-				cfg.Remote = &config.Remote{Host: server, Domain: si.BaseDomain}
-				if err := saveConfig(cfg); err != nil {
+				if err := updateConfig(cfg, func(c *config.Config) error {
+					c.Remote = &config.Remote{Host: server, Domain: si.BaseDomain}
+					return nil
+				}); err != nil {
 					return err
 				}
 			}
@@ -619,12 +619,7 @@ Caddy is the default proxy (automatic HTTPS). If the server already runs nginx o
 				if si.Proxy == "nginx" {
 					u.KV("nginx", "https on "+strings.Join(si.SSLListen, ", ")+u.p.dim(", configs in "+si.NginxDir))
 				}
-				if len(dns) > 0 {
-					u.gap()
-					for _, p := range dns {
-						u.Bullet(u.p.amber("!"), p)
-					}
-				}
+				warnLines(u, dns)
 				if noDefault {
 					u.Para("Not made the default: pass --server %s to use it.", server)
 				}
@@ -659,19 +654,10 @@ func dnsProblems(si proto.ServerInfo) []string {
 	if d == "" || strings.HasSuffix(d, ".sslip.io") {
 		return nil
 	}
-	if ips, _ := lookupHost("homebase-check." + d); !contains(ips, si.PublicIP) {
+	if ips, _ := lookupHost("homebase-check." + d); !slices.Contains(ips, si.PublicIP) {
 		return []string{fmt.Sprintf("*.%s does not point at this server yet: add a DNS record *.%s → %s (type A, not proxied)", d, d, si.PublicIP)}
 	}
 	return nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // dnsToken reads the DNS API token from a file or $CLOUDFLARE_API_TOKEN.
@@ -722,7 +708,7 @@ func serverStatus() error {
 	if err != nil {
 		return err
 	}
-	host, err := resolveServer(cfg, nil)
+	host, err := resolveServer(cfg, &config.Deploy{})
 	if err != nil {
 		return err
 	}

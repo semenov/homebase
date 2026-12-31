@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -119,16 +120,44 @@ func shipDefaultServer() string {
 	return g.DefaultServer
 }
 
-func (c *Config) Save() error {
+// Update changes the saved config and returns it. change gets the config as it
+// is now and runs under a lock, so that homebase commands running at the same
+// time neither lose each other's changes nor pick the same port. If it fails,
+// nothing is saved.
+func Update(change func(*Config) error) (*Config, error) {
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o755); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(Path()+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close() // releases it
+	for {
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	if err := change(c); err != nil {
+		return nil, err
+	}
+	return c, c.save()
+}
+
+func (c *Config) save() error {
 	data, err := yaml.Marshal(c)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(Path()), 0o755); err != nil {
-		return err
-	}
 	tmp := Path() + ".tmp"
-	// 0600: the file holds share tokens.
+	// 0600: the file holds the servers' env
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
@@ -142,14 +171,6 @@ func (c *Config) Names() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-func (c *Config) Get(name string) (*Server, error) {
-	s, ok := c.Servers[name]
-	if !ok {
-		return nil, fmt.Errorf("no server named %q (see `homebase ls`)", name)
-	}
-	return s, nil
 }
 
 // FreePort returns the lowest port >= 4000 that is neither assigned to

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,12 +99,7 @@ func runRename(to, domain string, noAlias bool) error {
 		if out.DevServer != "" {
 			u.KV("Local", out.DevServer+u.p.dim(" (dev server renamed)"))
 		}
-		if len(res.Warnings) > 0 {
-			u.gap()
-			for _, w := range res.Warnings {
-				u.Bullet(u.p.amber("!"), w)
-			}
-		}
+		warnLines(u, res.Warnings)
 		if out.ProjectFile == "" {
 			u.Para("homebase.toml was not changed (the current folder is not this app's project): set name = %q in the app's homebase.toml.", res.App)
 		}
@@ -178,9 +174,17 @@ func renameDevServer(cfg *config.Config, from, to, dir string) (string, error) {
 		return "", errf(CodeLaunchd, "", "stop the dev server %s: %v", from, err)
 	}
 	os.Rename(logPath(from), logPath(to))
-	delete(cfg.Servers, from)
-	cfg.Servers[to] = s
-	if err := saveConfig(cfg); err != nil {
+	if err := updateConfig(cfg, func(c *config.Config) error {
+		if o := c.Servers[to]; to != from && o != nil && o.Dir != s.Dir {
+			return errf(CodeConfig, "", "a server named %q already runs from %s", to, short(o.Dir))
+		}
+		if c.Servers[from] != nil {
+			s = c.Servers[from]
+		}
+		delete(c.Servers, from)
+		c.Servers[to] = s
+		return nil
+	}); err != nil {
 		return "", err
 	}
 	if running {
@@ -258,7 +262,7 @@ func runAlias(op string, domains []string) error {
 		default:
 			u.Head("ALIASES  " + u.p.dim(res.App+" on "+r.Target))
 		}
-		u.KV("URL", firstNonEmpty(res.URL, "https://"+res.Domain))
+		u.KV("URL", cmp.Or(res.URL, "https://"+res.Domain))
 		aliasLines(u, res.URL, res.Aliases)
 		if len(res.Aliases) == 0 {
 			u.Line("    " + u.p.dim("no aliases"))
@@ -266,12 +270,7 @@ func runAlias(op string, domains []string) error {
 		if res.ProjectFile != "" {
 			u.KV("Updated", short(res.ProjectFile)+u.p.dim(" (commit it)"))
 		}
-		if len(res.Warnings) > 0 {
-			u.gap()
-			for _, w := range res.Warnings {
-				u.Bullet(u.p.amber("!"), w)
-			}
-		}
+		warnLines(u, res.Warnings)
 	})
 	return nil
 }

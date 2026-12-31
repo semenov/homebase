@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,7 +234,7 @@ func serverRepo(r *Remote, repo *restic.Repo) (*restic.Repo, error) {
 // sudo. A connection of its own, as it may be in use for long.
 func sftpOption(r *Remote) string {
 	args := []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-		r.Target, r.sudo + agentPath + " backup sftp"}
+		r.Target, r.shipd("backup", "sftp")}
 	for i, a := range args {
 		args[i] = "'" + a + "'" // neither has quotes
 	}
@@ -317,7 +318,8 @@ func (v *vault) pull(r *Remote) (int, error) {
 	}
 	known, newest := map[string]bool{}, map[string]time.Time{}
 	for _, s := range have {
-		known[s.Key()] = true
+		i := s.Info()
+		known[i.Key()] = true
 		if !s.Safety() && s.Time.After(newest[s.AppID()]) {
 			newest[s.AppID()] = s.Time.UTC()
 		}
@@ -326,7 +328,7 @@ func (v *vault) pull(r *Remote) (int, error) {
 	var bytes int64
 	for _, s := range on.Snapshots {
 		// an older one that is missing here was dropped here
-		if known[s.AppID+" "+s.Time.Format(time.RFC3339Nano)] || !s.Time.After(newest[s.AppID]) {
+		if known[s.Key()] || !s.Time.After(newest[s.AppID]) {
 			continue
 		}
 		ids = append(ids, s.ID)
@@ -372,7 +374,7 @@ func machineName() string {
 		return strings.TrimSpace(string(out))
 	}
 	h, _ := os.Hostname()
-	return firstNonEmpty(h, "this machine")
+	return cmp.Or(h, "this machine")
 }
 
 // pullAll is the launch agent's run. It must not install shipd: an older
@@ -568,24 +570,20 @@ func allSnapshots(r *Remote, v *vault) ([]proto.Snapshot, error) {
 	serverErr := r.Agent(nil, &on, "backup", "list")
 	list := on.Snapshots
 	if v.exists() {
-		repo, err := v.repo()
+		have, err := localSnapshots(v)
 		if err != nil {
 			return nil, err
 		}
-		have, err := repo.Snapshots()
-		if err != nil {
-			return nil, backupErr(err)
-		}
 		byKey := map[string]int{}
 		for i, s := range list {
-			byKey[s.AppID+" "+s.Time.Format(time.RFC3339Nano)] = i
+			byKey[s.Key()] = i
 		}
 		for _, s := range have {
 			if i, ok := byKey[s.Key()]; ok {
 				list[i].OnMac = true
 				continue
 			}
-			list = append(list, proto.Snapshot{ID: s.ID, App: s.Tag(restic.TagApp), AppID: s.AppID(), Kind: s.Tag(restic.TagKind), Time: s.Time.UTC(), Bytes: s.Bytes(), OnMac: true})
+			list = append(list, s)
 		}
 	} else if serverErr != nil {
 		return nil, serverErr
@@ -673,7 +671,7 @@ func runBackupList(arg string) error {
 		list = ofApp(list, app)
 	}
 	emit(map[string]any{"app": app, "snapshots": append([]proto.Snapshot{}, list...)}, func(u *UI) {
-		u.Head("BACKUPS  " + u.p.dim(firstNonEmpty(app, "all apps")+" on "+r.Target))
+		u.Head("BACKUPS  " + u.p.dim(cmp.Or(app, "all apps")+" on "+r.Target))
 		if len(list) == 0 {
 			u.Line("    " + u.p.dim("none yet: homebase backup"))
 			return
@@ -781,6 +779,7 @@ func findBackup(r *Remote, app, at, from string) (*vault, *proto.Snapshot, error
 	return nil, nil, err
 }
 
+// localSnapshots lists this machine's copies, newest first.
 func localSnapshots(v *vault) ([]proto.Snapshot, error) {
 	repo, err := v.repo()
 	if err != nil {
@@ -792,8 +791,9 @@ func localSnapshots(v *vault) ([]proto.Snapshot, error) {
 	}
 	var list []proto.Snapshot
 	for i := len(have) - 1; i >= 0; i-- {
-		s := have[i]
-		list = append(list, proto.Snapshot{ID: s.ID, App: s.Tag(restic.TagApp), AppID: s.AppID(), Kind: s.Tag(restic.TagKind), Time: s.Time.UTC(), Bytes: s.Bytes(), OnMac: true})
+		s := have[i].Info()
+		s.OnMac = true
+		list = append(list, s)
 	}
 	return list, nil
 }
@@ -860,7 +860,7 @@ func runRestore(arg, at, from string, env, yes bool) error {
 		if res.Env {
 			what = append(what, "env")
 		}
-		u.KV("Restored", firstNonEmpty(strings.Join(what, ", "), "nothing: the backup has only the env, which --env restores"))
+		u.KV("Restored", cmp.Or(strings.Join(what, ", "), "nothing: the backup has only the env, which --env restores"))
 		if res.Safety != "" {
 			u.KV("Before", res.Safety[:8]+u.p.dim(" · the state before; kept for 30 days"))
 		}
@@ -910,11 +910,7 @@ func runBackupKey() error {
 	if err != nil {
 		return err
 	}
-	var d *config.Deploy
-	if proj != nil {
-		d = proj.Deploy
-	}
-	server, err := resolveServer(cfg, d)
+	server, err := resolveServer(cfg, proj.Settings())
 	if err != nil {
 		return err
 	}

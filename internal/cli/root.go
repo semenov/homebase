@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -288,7 +289,7 @@ func docsCmd() *cobra.Command {
 				line("public", "no: only other apps on the server reach it, at http://%s:%d", d.App, d.Port)
 			}
 			for _, j := range d.Jobs {
-				line("job", "%s: %s (%s), %s", j.Name, j.Schedule, firstNonEmpty(j.Timezone, "UTC"), j.Command)
+				line("job", "%s: %s (%s), %s", j.Name, j.Schedule, cmp.Or(j.Timezone, "UTC"), j.Command)
 			}
 			line("next", "%s", d.Next)
 			return nil
@@ -358,10 +359,8 @@ func folderPlan(cfg *config.Config) folder {
 func planDeploy(cfg *config.Config, dir string) deployPlan {
 	var p deployPlan
 	proj, _ := config.LoadProject(dir)
-	d := &config.Deploy{}
-	if proj != nil && proj.Deploy != nil {
-		d, p.Deployed = proj.Deploy, true
-	}
+	d := proj.Settings()
+	p.Deployed = proj != nil && proj.Deploy != nil
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
 	p.Paths = d.Paths
@@ -376,7 +375,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 			p.Problem = err.Error()
 		}
 	} else {
-		p.Stack, p.Port, p.Via = plan.Stack, firstNonZero(d.Port, plan.Port), "a generated Dockerfile (`homebase eject` writes it out)"
+		p.Stack, p.Port, p.Via = plan.Stack, cmp.Or(d.Port, plan.Port), "a generated Dockerfile (`homebase eject` writes it out)"
 		if plan.Dockerfile != "" {
 			p.Via = plan.Dockerfile
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -63,9 +64,25 @@ type Deploy struct {
 	Jobs   []proto.Job `toml:"jobs,omitempty"` // commands that run on a schedule
 }
 
+// empty tells whether nothing is set, so that the table can be left out. An
+// empty list is nothing; a pointer to one is a decision.
 func (d *Deploy) empty() bool {
-	return d.Name == "" && d.Server == "" && d.Domain == "" && len(d.Aliases) == 0 && len(d.Paths) == 0 && d.Port == 0 && d.Health == "" && d.Start == "" &&
-		d.Dockerfile == "" && d.Build == "" && len(d.Volumes) == 0 && d.Release == "" && d.Memory == "" && len(d.Ports) == 0 && !d.StopFirst && d.Public == nil && d.Backup == nil && len(d.Jobs) == 0
+	v := reflect.ValueOf(*d)
+	for i := range v.NumField() {
+		if f := v.Field(i); !f.IsZero() && !(f.Kind() == reflect.Slice && f.Len() == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// Settings returns the [deploy] table, an empty one if there is none. p can be
+// nil, for a folder without homebase.toml.
+func (p *Project) Settings() *Deploy {
+	if p == nil || p.Deploy == nil {
+		return &Deploy{}
+	}
+	return p.Deploy
 }
 
 var nonShipName = regexp.MustCompile(`[^a-z0-9-]+`)

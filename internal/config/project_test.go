@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -122,5 +123,41 @@ func TestPorts(t *testing.T) {
 	p.Save(dir)
 	if b, _ := os.ReadFile(filepath.Join(dir, ProjectFile)); strings.Contains(string(b), "ports") || strings.Contains(string(b), "stop_first") {
 		t.Fatalf("settings nobody set were written:\n%s", b)
+	}
+}
+
+// Every setting counts: one that empty() misses would vanish from
+// homebase.toml when the file is saved.
+func TestDeployEmpty(t *testing.T) {
+	if d := (&Deploy{Volumes: []string{}, Ports: []string{}}); !d.empty() {
+		t.Error("empty lists are not nothing")
+	}
+	typ := reflect.TypeFor[Deploy]()
+	for i := range typ.NumField() {
+		var d Deploy
+		f := reflect.ValueOf(&d).Elem().Field(i)
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("x")
+		case reflect.Int:
+			f.SetInt(1)
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Slice:
+			f.Set(reflect.MakeSlice(f.Type(), 1, 1))
+		case reflect.Pointer:
+			f.Set(reflect.New(f.Type().Elem())) // public = false
+		default:
+			t.Fatalf("%s: a new kind of setting, %s", typ.Field(i).Name, f.Kind())
+		}
+		if d.empty() {
+			t.Errorf("%s is set, but it's empty", typ.Field(i).Name)
+		}
+	}
+}
+
+func TestSettingsWithoutProject(t *testing.T) {
+	if d := (*Project)(nil).Settings(); d == nil || !d.empty() {
+		t.Errorf("got %+v", d)
 	}
 }

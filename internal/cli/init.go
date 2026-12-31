@@ -47,16 +47,18 @@ internet; deploy to your server for that (` + "`homebase deploy`" + `).`,
 			if err != nil {
 				return err
 			}
-			if lan || noLAN {
-				cfg.Proxy.LAN = lan
-			}
-			// (Re)start the proxy: it reads the LAN setting at startup, and
-			// this picks up a new homebase binary too.
+			// (Re)start the proxy, to pick up a new homebase binary. The LAN
+			// setting it follows while it runs.
 			step("Starting the proxy")
 			if err := installProxy(); err != nil {
 				return err
 			}
-			if err := saveConfig(cfg); err != nil {
+			if err := updateConfig(cfg, func(c *config.Config) error {
+				if lan || noLAN {
+					c.Proxy.LAN = lan
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 

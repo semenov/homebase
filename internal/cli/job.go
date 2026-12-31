@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strconv"
@@ -140,7 +141,7 @@ func runJobList() error {
 				mark = u.p.green("●")
 			}
 			u.Line("    " + mark + " " + u.p.bold(j.Name) + "  " + u.p.blue(j.Command))
-			when := j.Schedule + " " + firstNonEmpty(j.Timezone, "UTC")
+			when := j.Schedule + " " + cmp.Or(j.Timezone, "UTC")
 			if j.Next != nil {
 				when += " · next " + j.Next.Local().Format("Mon 2 Jan 15:04")
 			}
@@ -197,7 +198,7 @@ func runJob(name string, wait bool) error {
 			}
 			s.Stop()
 			if jobFailed(run.State) || run.State == proto.RunStopped {
-				logs, _ := r.command(r.sudo + agentPath + " " + shellJoin([]string{"job", "logs", "--app", app, "--job", name, "--run", id, "-n", "40"})).Output()
+				logs, _ := r.command(r.shipd("job", "logs", "--app", app, "--job", name, "--run", id, "-n", "40")).Output()
 				return &Error{Code: proto.CodeJob, Message: "job " + name + ": " + runText(&run), Logs: string(logs)}
 			}
 			emit(run, func(u *UI) {
@@ -226,7 +227,7 @@ func runText(r *proto.JobRun) string {
 	case proto.RunOOM:
 		what = "ran out of memory"
 	case proto.RunFailed, proto.RunTimeout:
-		what = firstNonEmpty(r.Error, r.State)
+		what = cmp.Or(r.Error, r.State)
 	}
 	if r.Finished == nil {
 		return what + ", started " + ago(r.Started) + " ago"

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,10 +82,7 @@ func runDeploy(arg string, o deployOpts) error {
 		proj = &config.Project{}
 	}
 	firstDeploy := proj.Deploy == nil
-	d := proj.Deploy
-	if d == nil {
-		d = &config.Deploy{}
-	}
+	d := proj.Settings()
 	name, err := appName(cfg, dir, proj)
 	if err != nil {
 		return err
@@ -93,7 +92,7 @@ func runDeploy(arg string, o deployOpts) error {
 		return err
 	}
 
-	plan, err := detect.Build(dir, d.Dockerfile, firstNonEmpty(o.start, d.Start))
+	plan, err := detect.Build(dir, d.Dockerfile, cmp.Or(o.start, d.Start))
 	if err != nil {
 		return err
 	}
@@ -101,7 +100,7 @@ func runDeploy(arg string, o deployOpts) error {
 	if err := checkDeploy(d, o.domain); err != nil {
 		return err
 	}
-	port := firstNonZero(o.port, d.Port, directPort(d), plan.Port)
+	port := cmp.Or(o.port, d.Port, directPort(d), plan.Port)
 	step("Deploying %s to %s %s", name, server, errPalette.dim(fmt.Sprintf("(%s, port %d)", plan.Stack, port)))
 
 	r, err := Connect(server)
@@ -115,10 +114,10 @@ func runDeploy(arg string, o deployOpts) error {
 	if ip := PublicIP(server); ip != "" {
 		args = append(args, "--ip", ip)
 	}
-	if v := firstNonEmpty(o.domain, d.Domain); v != "" {
+	if v := cmp.Or(o.domain, d.Domain); v != "" {
 		args = append(args, "--domain", v)
 	}
-	if v := firstNonEmpty(o.health, d.Health); v != "" {
+	if v := cmp.Or(o.health, d.Health); v != "" {
 		args = append(args, "--health", v)
 	}
 	for _, v := range append(d.Volumes, o.volumes...) {
@@ -133,11 +132,11 @@ func runDeploy(arg string, o deployOpts) error {
 	// and the public ports: without any, or `stop_first`, releases overlap again
 	ports, _ := json.Marshal(append([]string{}, d.Ports...))
 	args = append(args, "--ports", string(ports), "--stop-first", strconv.FormatBool(d.StopFirst))
-	if v := firstNonEmpty(o.release, d.Release); v != "" {
+	if v := cmp.Or(o.release, d.Release); v != "" {
 		args = append(args, "--release-cmd", v)
 	}
 	// homebase.toml is the source of truth for the limit: no value removes it
-	args = append(args, "--memory", firstNonEmpty(o.memory, d.Memory, "none"))
+	args = append(args, "--memory", cmp.Or(o.memory, d.Memory, "none"))
 	if d.Public != nil {
 		args = append(args, "--public", strconv.FormatBool(*d.Public))
 	}
@@ -220,7 +219,7 @@ func runDeploy(arg string, o deployOpts) error {
 	res.Warnings = append(ctxInfo.Warnings, res.Warnings...)
 	// aliases are only removed explicitly: clients on them would break
 	for _, a := range res.Aliases {
-		if !contains(d.Aliases, a) {
+		if !slices.Contains(d.Aliases, a) {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s is still an alias on the server but not in %s; keep it there with `homebase alias add %s`, or remove it with `homebase alias rm %s`", a, config.ProjectFile, a, a))
 		}
 	}
@@ -237,12 +236,7 @@ func runDeploy(arg string, o deployOpts) error {
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		jobLines(u, res.Jobs)
 		u.KV("Server", server)
-		if len(res.Warnings) > 0 {
-			u.gap()
-			for _, w := range res.Warnings {
-				u.Bullet(u.p.amber("!"), w)
-			}
-		}
+		warnLines(u, res.Warnings)
 		u.Hint("Check on it with", "homebase status --prod")
 	})
 	return nil
@@ -278,7 +272,7 @@ func checkDeploy(d *config.Deploy, domain string) error {
 	if d.Public != nil && !*d.Public && len(d.Paths) > 0 {
 		return errf(CodeConfig, "remove paths, or public = false", "an app with public = false has no domain to share")
 	}
-	if d.Public != nil && !*d.Public && firstNonEmpty(domain, d.Domain) != "" {
+	if d.Public != nil && !*d.Public && cmp.Or(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
 	}
 	if d.Backup != nil {

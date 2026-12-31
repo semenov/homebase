@@ -280,3 +280,13 @@ func short(p string) string {
 	}
 	return p
 }
+
+// warnLines shows warnings below what was done.
+func warnLines(u *UI, warnings []string) {
+	if len(warnings) > 0 {
+		u.gap()
+	}
+	for _, w := range warnings {
+		u.Bullet(u.p.amber("!"), w)
+	}
+}

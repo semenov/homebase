@@ -277,7 +277,9 @@ func cmdBackup(args []string) (any, error) {
 		}
 		out := []proto.Snapshot{}
 		for _, s := range list {
-			out = append(out, proto.Snapshot{ID: s.ID, App: s.Tag(restic.TagApp), AppID: s.AppID(), Kind: s.Tag(restic.TagKind), Time: s.Time.UTC(), Bytes: s.Bytes(), OnServer: true})
+			i := s.Info()
+			i.OnServer = true
+			out = append(out, i)
 		}
 		return map[string]any{"snapshots": out}, nil
 	case "copied":

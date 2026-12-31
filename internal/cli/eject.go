@@ -36,10 +36,7 @@ apply to this project.`,
 			if err != nil {
 				return errf(CodeConfig, "fix the file and try again", "%v", err)
 			}
-			d := &config.Deploy{}
-			if proj != nil && proj.Deploy != nil {
-				d = proj.Deploy
-			}
+			d := proj.Settings()
 			plan, err := detect.Build(dir, d.Dockerfile, d.Start)
 			if err != nil {
 				return err

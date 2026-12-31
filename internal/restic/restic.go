@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/semenov/homebase/internal/proto"
 )
 
 const Version = "0.20.0"
@@ -255,9 +257,9 @@ func (s *Snapshot) Bytes() int64 {
 	return n
 }
 
-// Key identifies a snapshot in both repositories; its ID differs between them.
-func (s *Snapshot) Key() string {
-	return s.AppID() + " " + s.Time.UTC().Format(time.RFC3339Nano)
+// Info describes it for homebase. Where it is, the caller knows.
+func (s *Snapshot) Info() proto.Snapshot {
+	return proto.Snapshot{ID: s.ID, App: s.Tag(TagApp), AppID: s.AppID(), Kind: s.Tag(TagKind), Time: s.Time.UTC(), Bytes: s.Bytes()}
 }
 
 // Snapshots lists all snapshots, oldest first.

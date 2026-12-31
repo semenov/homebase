@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -199,21 +200,22 @@ func listCmd() *cobra.Command {
 // apps on the server. With overview it also explains how to get started
 // (plain `homebase` outside a project).
 func list(cfg *config.Config, overview, withServer bool) {
-	servers := []serverInfo{}
-	for _, n := range cfg.Names() {
-		servers = append(servers, info(cfg, n))
-	}
-	m := machine(cfg)
 	var deployed *serverOverview
 	var deployedErr *Error
+	var wg sync.WaitGroup
 	if withServer && cfg.Remote != nil {
-		var err error
-		if deployed, err = fetchServer(cfg.Remote.Host); err != nil {
-			if deployedErr, _ = err.(*Error); deployedErr == nil {
-				deployedErr = errf(CodeInternal, "", "%v", err)
+		wg.Go(func() {
+			var err error
+			if deployed, err = fetchServer(cfg.Remote.Host); err != nil {
+				if deployedErr, _ = err.(*Error); deployedErr == nil {
+					deployedErr = errf(CodeInternal, "", "%v", err)
+				}
 			}
-		}
+		})
 	}
+	m := machine(cfg)
+	servers := infos(cfg, cfg.Names(), m.Proxy.Running)
+	wg.Wait()
 	data := map[string]any{"servers": servers, "machine": m}
 	if deployed != nil {
 		data["deployed"] = deployed
@@ -416,7 +418,7 @@ func openCmd() *cobra.Command {
 }
 
 // eachTarget runs fn for the current server, or every server with --all.
-func eachTarget(all bool, fn func(cfg *config.Config, name string, s *config.Server) error) error {
+func eachTarget(all bool, fn func(cfg *config.Config, name string) error) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -430,7 +432,10 @@ func eachTarget(all bool, fn func(cfg *config.Config, name string, s *config.Ser
 		names = []string{name}
 	}
 	for _, n := range names {
-		if err := fn(cfg, n, cfg.Servers[n]); err != nil {
+		if cfg.Servers[n] == nil {
+			continue // forgotten meanwhile
+		}
+		if err := fn(cfg, n); err != nil {
 			return err
 		}
 	}
@@ -463,15 +468,12 @@ func restartCmd() *cobra.Command {
 				return err
 			}
 			var done []serverInfo
-			err := eachTarget(all, func(cfg *config.Config, name string, s *config.Server) error {
-				if err := syncFromProject(s); err != nil {
-					return err
-				}
-				if err := saveConfig(cfg); err != nil {
+			err := eachTarget(all, func(cfg *config.Config, name string) error {
+				if err := syncFromProject(cfg, name); err != nil {
 					return err
 				}
 				step("Restarting %s", name)
-				if err := restartLocal(name, s, timeout); err != nil {
+				if err := restartLocal(name, cfg.Servers[name], timeout); err != nil {
 					return err
 				}
 				done = append(done, info(cfg, name))
@@ -509,7 +511,7 @@ func stopCmd() *cobra.Command {
 				return err
 			}
 			var stopped []string
-			err := eachTarget(all, func(cfg *config.Config, name string, s *config.Server) error {
+			err := eachTarget(all, func(cfg *config.Config, name string) error {
 				if err := launchd.Stop(serverLabelPrefix + name); err != nil {
 					return errf(CodeLaunchd, "", "stop %s: %v", name, err)
 				}
@@ -558,8 +560,10 @@ A deployed app keeps running; ` + "`homebase destroy`" + ` removes that.`,
 				return errf(CodeLaunchd, "", "remove %s: %v", name, err)
 			}
 			os.Remove(logPath(name))
-			delete(cfg.Servers, name)
-			if err := saveConfig(cfg); err != nil {
+			if err := updateConfig(cfg, func(c *config.Config) error {
+				delete(c.Servers, name)
+				return nil
+			}); err != nil {
 				return err
 			}
 			emit(map[string]any{"forgotten": name}, func(u *UI) {

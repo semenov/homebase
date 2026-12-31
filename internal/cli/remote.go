@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/semenov/homebase/internal/agentbin"
 	"github.com/semenov/homebase/internal/proto"
@@ -40,6 +41,9 @@ func sshArgs(target string, extra ...string) []string {
 	}
 	return append(args, extra...)
 }
+
+// shipd is the shell command that runs shipd on the server.
+func (r *Remote) shipd(args ...string) string { return r.sudo + agentPath + " " + shellJoin(args) }
 
 func (r *Remote) command(remoteCmd string) *exec.Cmd {
 	return exec.Command("ssh", sshArgs(r.Target, remoteCmd)...)
@@ -121,7 +125,7 @@ func connectAsIs(target string) (*Remote, error) {
 // Agent runs a shipd command. Progress lines are forwarded to stderr; the
 // JSON result is decoded into out (if non-nil).
 func (r *Remote) Agent(stdin io.Reader, out any, args ...string) error {
-	cmd := r.command(r.sudo + agentPath + " " + shellJoin(args))
+	cmd := r.command(r.shipd(args...))
 	cmd.Stdin = stdin
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -166,14 +170,14 @@ func (r *Remote) Agent(stdin io.Reader, out any, args ...string) error {
 
 // Stream runs a shipd command with stdout/stderr attached to the terminal (used for logs).
 func (r *Remote) Stream(args ...string) error {
-	cmd := r.command(r.sudo + agentPath + " " + shellJoin(args))
+	cmd := r.command(r.shipd(args...))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
 
 // Interactive runs a shipd command with a terminal allocated (for psql).
 func (r *Remote) Interactive(args ...string) error {
-	cmd := exec.Command("ssh", sshArgs(r.Target, "-t", r.sudo+agentPath+" "+shellJoin(args))...)
+	cmd := exec.Command("ssh", sshArgs(r.Target, "-t", r.shipd(args...))...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -199,48 +203,81 @@ func (r *Remote) Download(remotePath, localPath string) error {
 // LoadImage pipes `docker save` output into `docker load` on the server.
 func (r *Remote) LoadImage(image string) error {
 	save := exec.Command("docker", "save", image)
+	pack := exec.Command("gzip", "-1")
 	load := r.command("gzip -dc | " + r.sudo + "docker load -q")
-	pr, pw := io.Pipe()
-	save.Stdout = pw
-	var saveErr bytes.Buffer
-	save.Stderr = &saveErr
-
-	gzipCmd := exec.Command("gzip", "-1")
-	gzipCmd.Stdin = pr
-	gzOut, err := gzipCmd.StdoutPipe()
+	var saveErr, loadErr bytes.Buffer
+	save.Stderr, load.Stderr = &saveErr, &loadErr
+	errs, err := runPipe(save, pack, load)
 	if err != nil {
 		return err
 	}
-	load.Stdin = gzOut
-	var loadErr bytes.Buffer
-	load.Stderr = &loadErr
-	load.Stdout = io.Discard
-
-	if err := save.Start(); err != nil {
-		return err
-	}
-	if err := gzipCmd.Start(); err != nil {
-		return err
-	}
-	if err := load.Start(); err != nil {
-		return err
-	}
-	serr := save.Wait()
-	pw.Close()
-	gerr := gzipCmd.Wait()
-	lerr := load.Wait()
+	// The end of the pipe comes first: when it fails, the others fail too, only
+	// because nobody reads from them any more. But if the start failed, the
+	// server got half an image.
+	serr, gerr, lerr := errs[0], errs[1], errs[2]
 	switch {
-	case serr != nil:
+	case serr != nil && !brokenPipe(serr, saveErr.String()):
 		return &proto.Error{Code: proto.CodeUpload, Message: "docker save failed", Logs: saveErr.String()}
-	case gerr != nil:
-		return &proto.Error{Code: proto.CodeUpload, Message: "gzip failed: " + gerr.Error()}
 	case lerr != nil:
 		if e := sshError(lerr, loadErr.String()); e != lerr {
 			return e
 		}
 		return &proto.Error{Code: proto.CodeUpload, Message: "docker load on the server failed", Logs: loadErr.String()}
+	case gerr != nil:
+		return &proto.Error{Code: proto.CodeUpload, Message: "gzip failed: " + gerr.Error()}
+	case serr != nil:
+		return &proto.Error{Code: proto.CodeUpload, Message: "docker save failed", Logs: saveErr.String()}
 	}
 	return nil
+}
+
+// brokenPipe tells whether a command ended only because what it writes to did.
+func brokenPipe(err error, stderr string) bool {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGPIPE {
+			return true
+		}
+	}
+	return strings.Contains(stderr, "broken pipe")
+}
+
+// runPipe runs commands with each one's output going into the next, and returns
+// how each ended. They are connected directly: this process keeps no end of a
+// pipe open, so when one dies, its neighbours notice instead of waiting forever.
+func runPipe(cmds ...*exec.Cmd) ([]error, error) {
+	var ends []*os.File
+	closeEnds := func() {
+		for _, f := range ends {
+			f.Close()
+		}
+		ends = nil
+	}
+	defer closeEnds()
+	for i := range len(cmds) - 1 {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		ends = append(ends, pr, pw)
+		cmds[i].Stdout, cmds[i+1].Stdin = pw, pr
+	}
+	for i, c := range cmds {
+		if err := c.Start(); err != nil {
+			closeEnds()
+			for _, started := range cmds[:i] {
+				started.Process.Kill()
+				started.Wait()
+			}
+			return nil, err
+		}
+	}
+	closeEnds()
+	errs := make([]error, len(cmds))
+	for i, c := range cmds {
+		errs[i] = c.Wait()
+	}
+	return errs, nil
 }
 
 // PublicIP resolves the server address as seen by DNS (used for sslip.io domains
@@ -302,7 +339,7 @@ func humanBytes(n int64) string {
 // StreamLogs is Stream for commands that write plain output and, when they
 // fail, the JSON error: that one is returned instead of printed.
 func (r *Remote) StreamLogs(args ...string) error {
-	cmd := r.command(r.sudo + agentPath + " " + shellJoin(args))
+	cmd := r.command(r.shipd(args...))
 	out := &logWriter{w: os.Stdout}
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = out, &stderr

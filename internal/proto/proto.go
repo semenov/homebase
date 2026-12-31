@@ -249,6 +249,10 @@ type Snapshot struct {
 	OnMac    bool      `json:"on_this_machine"`
 }
 
+// Key identifies a backup on the server and in the Mac's copies: its ID differs
+// between them.
+func (s *Snapshot) Key() string { return s.AppID + " " + s.Time.UTC().Format(time.RFC3339Nano) }
+
 // BackupInfo is what a machine needs to copy the server's backups.
 type BackupInfo struct {
 	Repo string `json:"repo"`

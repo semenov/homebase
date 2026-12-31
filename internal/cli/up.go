@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -91,12 +92,7 @@ func runUp(arg string, o upOpts) error {
 		name = proj.Name
 	}
 	if name == "" {
-		for _, n := range cfg.Names() {
-			if cfg.Servers[n].Dir == dir {
-				name = n
-				break
-			}
-		}
+		name = registeredAs(cfg, dir)
 	}
 	if name == "" {
 		if name, err = nameFromDir(dir); err != nil {
@@ -106,14 +102,20 @@ func runUp(arg string, o upOpts) error {
 	if err := config.ValidName(name); err != nil {
 		return errf(CodeUsage, "pass a name with -a NAME", "%v", err)
 	}
-	old := cfg.Servers[name]
-	if old != nil && old.Dir != dir {
-		return errf(CodeConfig, "pick another name for this one: homebase -a NAME",
-			"a server named %q already runs from %s", name, short(old.Dir))
+	nameTaken := func(c *config.Config) error {
+		if s := c.Servers[name]; s != nil && s.Dir != dir {
+			return errf(CodeConfig, "pick another name for this one: homebase -a NAME",
+				"a server named %q already runs from %s", name, short(s.Dir))
+		}
+		return nil
 	}
+	if err := nameTaken(cfg); err != nil {
+		return err
+	}
+	old := cfg.Servers[name]
 
 	// Command: --start, homebase.toml, the registry, or detection.
-	command := firstNonEmpty(o.start, proj.Start)
+	command := cmp.Or(o.start, proj.Start)
 	if command == "" && old != nil {
 		command = old.Command
 	}
@@ -139,12 +141,9 @@ func runUp(arg string, o upOpts) error {
 			"the project's dependencies are not installed")
 	}
 
-	port := firstNonZero(o.port, proj.Port)
+	port := cmp.Or(o.port, proj.Port) // 0: register picks one
 	if port == 0 && old != nil {
 		port = old.Port
-	}
-	if port == 0 {
-		port = cfg.FreePort()
 	}
 	env := maps.Clone(proj.Env)
 	if env == nil && old != nil && firstRun {
@@ -193,13 +192,24 @@ func runUp(arg string, o upOpts) error {
 	}
 
 	srv := &config.Server{Dir: dir, Command: command, Port: port, Env: env}
-	cfg.Servers[name] = srv
+	register := func() error {
+		return updateConfig(cfg, func(c *config.Config) error {
+			if err := nameTaken(c); err != nil {
+				return err
+			}
+			if srv.Port == 0 {
+				srv.Port = c.FreePort()
+			}
+			c.Servers[name] = srv
+			return nil
+		})
+	}
 
 	label := serverLabelPrefix + name
 	st := launchd.Get(label)
 	same := old != nil && old.Command == srv.Command && old.Port == srv.Port && maps.Equal(old.Env, srv.Env)
 	if st.Running && same {
-		if err := saveConfig(cfg); err != nil {
+		if err := register(); err != nil {
 			return err
 		}
 		if !config.Listening(port) {
@@ -217,18 +227,19 @@ func runUp(arg string, o upOpts) error {
 			return errf(CodeLaunchd, "", "stop %s: %v", name, err)
 		}
 	}
-	if config.Listening(port) {
+	taken := port != 0 && config.Listening(port)
+	if taken {
 		if o.port != 0 || proj.Port != 0 {
 			return errf(CodePortInUse, fmt.Sprintf("see what uses it: lsof -nP -iTCP:%d -sTCP:LISTEN, or pick another: homebase --port N", port),
 				"port %d is already in use by another program", port)
 		}
-		// The port wasn't pinned, so any free one will do.
-		free := cfg.FreePort()
-		step("Port %d is taken by another program, using %d", port, free)
-		port, srv.Port = free, free
+		srv.Port = 0 // it wasn't pinned, so any free one will do
 	}
-	if err := saveConfig(cfg); err != nil {
+	if err := register(); err != nil {
 		return err
+	}
+	if taken {
+		step("Port %d is taken by another program, using %d", port, srv.Port)
 	}
 	if err := start(name, srv, o.timeout); err != nil {
 		return err
@@ -320,22 +331,4 @@ func nameFromDir(dir string) (string, error) {
 		return "", errf(CodeUsage, "pass one with -a NAME", "can't make a project name from the folder name")
 	}
 	return name, nil
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func firstNonZero(n ...int) int {
-	for _, v := range n {
-		if v != 0 {
-			return v
-		}
-	}
-	return 0
 }

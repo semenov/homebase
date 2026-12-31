@@ -280,12 +280,7 @@ func volumePush(local, dest string, restart bool) error {
 		}
 		u.KV("Files", what+u.p.dim(" · "+humanBytes(total)+", checksums match"))
 		u.KV("App", app+u.p.dim(" on "+r.Target))
-		if len(res.Warnings) > 0 {
-			u.gap()
-			for _, w := range res.Warnings {
-				u.Bullet(u.p.amber("!"), w)
-			}
-		}
+		warnLines(u, res.Warnings)
 		if res.Replaced > 0 && res.Running && !res.Restarted {
 			u.Hint("If the app keeps these files open, restart it:", "homebase restart --prod")
 		}
@@ -393,11 +388,7 @@ func volumePull(remote, local string, force bool) error {
 		local = filepath.Join(local, path.Base(remote))
 	}
 
-	type item struct {
-		proto.VolumeFile
-		local, part, id string
-	}
-	var items []item
+	var items []pullItem
 	var total int64
 	unchanged := 0
 	for _, f := range l.Files {
@@ -428,7 +419,7 @@ func volumePull(remote, local string, force bool) error {
 		h := fnv.New64a()
 		fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d", r.Target, f.Path, f.Size, f.Mtime.UnixNano())
 		id := hex.EncodeToString(h.Sum(nil))
-		items = append(items, item{f, to, to + "." + id + ".homebase-part", id})
+		items = append(items, pullItem{f, to, to + "." + id + ".homebase-part", id})
 	}
 	if len(l.Files) == 0 {
 		return errf(CodeUsage, "", "%s is empty", remote)
@@ -441,94 +432,7 @@ func volumePull(remote, local string, force bool) error {
 	pr := newProgress("Downloading", total)
 	defer pr.Stop()
 	err = withRetries(pr, func() error {
-		have := total - missing
-		byID := map[string]item{}
-		var want []proto.PullFile
-		for _, it := range items {
-			if fi, err := os.Stat(it.local); err == nil && fi.Size() == it.Size && fi.ModTime().Equal(it.Mtime) {
-				have += it.Size
-				continue
-			}
-			var off int64
-			if fi, err := os.Stat(it.part); err == nil && fi.Size() <= it.Size {
-				off = fi.Size()
-			}
-			have += off
-			byID[it.id] = it
-			want = append(want, proto.PullFile{Path: it.Path, ID: it.id, Offset: off, Size: it.Size})
-		}
-		pr.Set(have)
-		if len(want) == 0 {
-			return nil
-		}
-		b, _ := json.Marshal(want)
-		cmd := r.command(r.sudo + agentPath + " " + shellJoin([]string{"volume", "send", "--app", app, "--path", remote}))
-		cmd.Stdin = bytes.NewReader(b)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		recvErr := func() error {
-			in := transfer.NewReader(out)
-			fail := func(b []byte) error {
-				var e Error
-				if json.Unmarshal(b, &e) != nil || e.Message == "" {
-					return errf(CodeInternal, "", "the server cancelled the download")
-				}
-				return &e
-			}
-			for {
-				h, err := in.Next(fail)
-				if err == io.EOF {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				it, ok := byID[h.ID]
-				if !ok {
-					return errf(CodeInternal, "", "the server sent a file nobody asked for")
-				}
-				if err := os.MkdirAll(filepath.Dir(it.local), 0o755); err != nil {
-					return errf(CodeUsage, "", "%v", err)
-				}
-				f, err := os.OpenFile(it.part, os.O_CREATE|os.O_RDWR, 0o600)
-				if err != nil {
-					return errf(CodeUsage, "", "%v", err)
-				}
-				err = in.Receive(h, f, pr.Add, fail)
-				f.Close()
-				if errors.Is(err, transfer.ErrChecksum) {
-					os.Remove(it.part)
-					return errf(proto.CodeUpload, "run the command again", "%s was damaged on the way (its checksum differs)", it.Path)
-				}
-				if err != nil {
-					return err
-				}
-				if err := errors.Join(os.Chtimes(it.part, it.Mtime, it.Mtime), os.Rename(it.part, it.local)); err != nil {
-					return errf(CodeUsage, "", "%v", err)
-				}
-			}
-		}()
-		if recvErr != nil {
-			cmd.Process.Kill()
-		}
-		werr := cmd.Wait()
-		if recvErr == nil {
-			return nil
-		}
-		if errors.Is(recvErr, io.ErrUnexpectedEOF) { // the stream broke
-			if e := sshError(werr, stderr.String()); e != nil && e != werr {
-				return e
-			}
-			return &Error{Code: proto.CodeSSH, Message: "the connection was lost", Logs: strings.TrimSpace(stderr.String())}
-		}
-		return recvErr
+		return pullOnce(r, app, remote, items, total-missing, pr)
 	})
 	pr.Stop()
 	if err != nil {
@@ -544,14 +448,111 @@ func volumePull(remote, local string, force bool) error {
 		u.OK("Downloaded %s", remote)
 		u.KV("To", short(local))
 		u.KV("Files", fmt.Sprintf("%d", len(items)+unchanged)+u.p.dim(" · "+humanBytes(total)+", checksums match"))
-		if len(warnings) > 0 {
-			u.gap()
-			for _, w := range warnings {
-				u.Bullet(u.p.amber("!"), w)
-			}
-		}
+		warnLines(u, warnings)
 	})
 	return nil
+}
+
+// pullItem is a file to download. It arrives in part, which stays when the
+// connection drops, so that the next attempt goes on from there.
+type pullItem struct {
+	proto.VolumeFile
+	local, part, id string
+}
+
+// pullOnce downloads what is still missing of items. have is the size of the
+// files that were there before.
+func pullOnce(r *Remote, app, remote string, items []pullItem, have int64, pr *progressBar) error {
+	byID := map[string]pullItem{}
+	var want []proto.PullFile
+	for _, it := range items {
+		if fi, err := os.Stat(it.local); err == nil && fi.Size() == it.Size && fi.ModTime().Equal(it.Mtime) {
+			have += it.Size
+			continue
+		}
+		var off int64
+		if fi, err := os.Stat(it.part); err == nil && fi.Size() <= it.Size {
+			off = fi.Size()
+		}
+		have += off
+		byID[it.id] = it
+		want = append(want, proto.PullFile{Path: it.Path, ID: it.id, Offset: off, Size: it.Size})
+	}
+	pr.Set(have)
+	if len(want) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(want)
+	cmd := r.command(r.shipd("volume", "send", "--app", app, "--path", remote))
+	cmd.Stdin = bytes.NewReader(b)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	recvErr := receiveFiles(out, byID, pr)
+	if recvErr != nil {
+		cmd.Process.Kill()
+	}
+	werr := cmd.Wait()
+	if recvErr == nil {
+		return nil
+	}
+	if errors.Is(recvErr, io.ErrUnexpectedEOF) { // the stream broke
+		if e := sshError(werr, stderr.String()); e != nil && e != werr {
+			return e
+		}
+		return &Error{Code: proto.CodeSSH, Message: "the connection was lost", Logs: strings.TrimSpace(stderr.String())}
+	}
+	return recvErr
+}
+
+// receiveFiles stores the files shipd sends, by their IDs.
+func receiveFiles(from io.Reader, byID map[string]pullItem, pr *progressBar) error {
+	in := transfer.NewReader(from)
+	fail := func(b []byte) error {
+		var e Error
+		if json.Unmarshal(b, &e) != nil || e.Message == "" {
+			return errf(CodeInternal, "", "the server cancelled the download")
+		}
+		return &e
+	}
+	for {
+		h, err := in.Next(fail)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		it, ok := byID[h.ID]
+		if !ok {
+			return errf(CodeInternal, "", "the server sent a file nobody asked for")
+		}
+		if err := os.MkdirAll(filepath.Dir(it.local), 0o755); err != nil {
+			return errf(CodeUsage, "", "%v", err)
+		}
+		f, err := os.OpenFile(it.part, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return errf(CodeUsage, "", "%v", err)
+		}
+		err = in.Receive(h, f, pr.Add, fail)
+		f.Close()
+		if errors.Is(err, transfer.ErrChecksum) {
+			os.Remove(it.part)
+			return errf(proto.CodeUpload, "run the command again", "%s was damaged on the way (its checksum differs)", it.Path)
+		}
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(os.Chtimes(it.part, it.Mtime, it.Mtime), os.Rename(it.part, it.local)); err != nil {
+			return errf(CodeUsage, "", "%v", err)
+		}
+	}
 }
 
 // ---- progress and retries -------------------------------------------------

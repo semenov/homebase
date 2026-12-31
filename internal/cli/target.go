@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/semenov/homebase/internal/bonjour"
 	"github.com/semenov/homebase/internal/config"
@@ -45,10 +46,22 @@ func loadConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-func saveConfig(cfg *config.Config) error {
-	if err := cfg.Save(); err != nil {
+// updateConfig changes the saved registry, and cfg to what it is then. change
+// gets the registry as it is now: another homebase may have changed it since cfg
+// was loaded.
+func updateConfig(cfg *config.Config, change func(c *config.Config) error) error {
+	var failed error
+	now, err := config.Update(func(c *config.Config) error {
+		failed = change(c)
+		return failed
+	})
+	if failed != nil {
+		return failed
+	}
+	if err != nil {
 		return errf(CodeConfig, "", "save %s: %v", short(config.Path()), err)
 	}
+	*cfg = *now
 	return nil
 }
 
@@ -108,7 +121,17 @@ func serversFor(cfg *config.Config, dir string) []string {
 
 // syncFromProject applies the project's homebase.toml (if any) to the
 // registry entry, so edits to the file take effect on the next (re)start.
-func syncFromProject(s *config.Server) error {
+func syncFromProject(cfg *config.Config, name string) error {
+	return updateConfig(cfg, func(c *config.Config) error {
+		s := c.Servers[name]
+		if s == nil {
+			return errf(CodeNotFound, "see `homebase ls` for the servers on this Mac", "there is no server named %q", name)
+		}
+		return applyProject(s)
+	})
+}
+
+func applyProject(s *config.Server) error {
 	p, err := config.LoadProject(s.Dir)
 	if err != nil {
 		return errf(CodeConfig, "fix the file and try again", "%v", err)
@@ -174,6 +197,21 @@ func stateName(st launchd.Status) string {
 }
 
 func info(cfg *config.Config, name string) serverInfo {
+	return infos(cfg, []string{name}, launchd.Get(proxyLabel).Running)[0]
+}
+
+// infos looks at several servers at once: each takes a few commands.
+func infos(cfg *config.Config, names []string, proxy bool) []serverInfo {
+	out := make([]serverInfo, len(names))
+	var wg sync.WaitGroup
+	for i, n := range names {
+		wg.Go(func() { out[i] = serverInfoOf(cfg, n, proxy) })
+	}
+	wg.Wait()
+	return out
+}
+
+func serverInfoOf(cfg *config.Config, name string, proxy bool) serverInfo {
 	s := cfg.Servers[name]
 	st := launchd.Get(serverLabelPrefix + name)
 	in := serverInfo{
@@ -189,7 +227,7 @@ func info(cfg *config.Config, name string) serverInfo {
 		Log:       logPath(name),
 	}
 	in.URL = in.LocalURL
-	if launchd.Get(proxyLabel).Running {
+	if proxy {
 		in.URL = cfg.URL(name)
 	}
 	if in.State == "crashed" {
