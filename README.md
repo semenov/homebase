@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" width="140" alt="homebase logo: a house with a server rack inside, broadcasting signal waves">
+  <img src="docs/logo.svg" width="140" alt="homebase logo: a house shaped like the letter h, with light coming out of its open door">
 </p>
 
 <h1 align="center">homebase</h1>
