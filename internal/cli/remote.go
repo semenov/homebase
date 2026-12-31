@@ -120,9 +120,11 @@ func (r *Remote) installShipd(bin []byte, installed string) error {
 		}
 		step("Installing homebase's helper (shipd) on %s", r.Target)
 		// A name of its own: another homebase may be doing the same right now. It
-		// may also have put a newer shipd there during the upload, so look again.
+		// may also have put a newer shipd there during the upload, so look again,
+		// one at a time.
 		script := `f=` + agentPath + `; n=$f.new.$$
 cat > $n && chmod 755 $n || { rm -f $n; exit 1; }
+if command -v flock >/dev/null; then exec 9<${f%/*} && flock -w 30 9 || { rm -f $n; exit 1; }; fi
 v=$($f version 2>/dev/null)
 if [ "$v" != ` + shellQuote(installed) + ` ]; then rm -f $n; echo "$v"; exit ` + strconv.Itoa(exitReplaced) + `; fi
 mv $n $f || { rm -f $n; exit 1; }`
