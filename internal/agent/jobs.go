@@ -457,14 +457,10 @@ func jobExec(app string, j proto.Job) (any, error) {
 	combined("docker", "rm", "-f", container)
 	res, err := finish(state, msg)
 	// a deploy during the run could not remove the image
-	if a, e := loadApp(app); e == nil && !usesImage(a, image) {
+	if a, e := loadApp(app); e == nil && !listsImage(a, image) {
 		combined("docker", "rmi", image)
 	}
 	return res, err
-}
-
-func usesImage(a *proto.App, image string) bool {
-	return a.Current != nil && a.Current.Image == image || a.Previous != nil && a.Previous.Image == image
 }
 
 // startJob starts the job in the app's current image. It returns the image and

@@ -378,7 +378,8 @@ func (u *unpacked) record(name string) (*proto.App, error) {
 		a.VolumePrefix = p
 	}
 	a.Name = name
-	a.Current, a.Previous, a.Jobs, a.Seeded, a.CertByShip = nil, nil, nil, false, false
+	clearReleases(&a)
+	a.Jobs, a.Seeded, a.CertByShip = nil, false, false
 	// the other server's default domain, or one another app has by now
 	base := ""
 	if cfg, err := readServerConfig(); err == nil {

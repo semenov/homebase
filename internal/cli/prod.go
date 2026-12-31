@@ -151,10 +151,14 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 	pathLines(u, st.Paths, st.SharedWith)
 	portLine(u, st.Ports)
 	if c := st.Current; c != nil {
-		u.KV("Release", c.ID+u.p.dim(" · deployed "+ago(c.DeployedAt)+" ago"))
+		text := " · deployed " + ago(c.DeployedAt) + " ago"
+		if c.Source != nil {
+			text += " · " + sourceText(c.Source)
+		}
+		u.KV("Release", c.ID+u.p.dim(text))
 	}
 	if st.Previous != nil {
-		u.KV("Previous", st.Previous.ID+u.p.dim(" · homebase rollback"))
+		u.KV("Previous", st.Previous.ID+u.p.dim(" · homebase rollback, or see homebase releases"))
 	}
 	if r := st.Resources; r != nil && st.State == "running" {
 		usage := "cpu " + cpuStr(r.CPUPercent) + " · mem " + memStr(r)
@@ -270,44 +274,6 @@ func ago(t time.Time) string {
 	return strconv.Itoa(int(d.Hours()/24)) + "d"
 }
 
-// ---- releases -------------------------------------------------------------
-
-// prodRelease releases an image the app already has.
-func prodRelease(agentCmd, verb string, timeout time.Duration) error {
-	r, app, err := prodTarget()
-	if err != nil {
-		return err
-	}
-	var res proto.DeployResult
-	if err := r.Agent(nil, &res, agentCmd, "--app", app, "--timeout", timeout.String()); err != nil {
-		return err
-	}
-	emit(res, func(u *UI) {
-		u.OK("%s %s on prod", res.App, verb)
-		u.KV("URL", res.URL+privateNote(u, res.Private))
-		aliasLines(u, res.URL, res.Aliases)
-		pathLines(u, res.Paths, res.SharedWith)
-		portLine(u, res.Ports)
-		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
-		u.KV("Server", r.Target)
-	})
-	return nil
-}
-
-func rollbackCmd() *cobra.Command {
-	var timeout time.Duration
-	c := &cobra.Command{
-		Use:   "rollback",
-		Short: "Switch prod back to the previous release (zero downtime)",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return prodRelease("rollback", "rolled back", timeout)
-		},
-	}
-	c.Flags().DurationVar(&timeout, "timeout", 90*time.Second, "how long to wait for the app to become healthy")
-	return c
-}
-
 // restartIfDeployed restarts the app so it picks up env changes. Returns true if it did.
 func restartIfDeployed(r *Remote, app string) bool {
 	var st proto.AppStatus
@@ -315,7 +281,7 @@ func restartIfDeployed(r *Remote, app string) bool {
 		return false
 	}
 	step("Restarting %s on prod to apply the change", app)
-	return r.Agent(nil, nil, "restart", "--app", app, "--timeout", (90*time.Second).String()) == nil
+	return r.Agent(nil, nil, "restart", "--app", app, "--by", whoami(), "--timeout", (90*time.Second).String()) == nil
 }
 
 func destroyCmd() *cobra.Command {

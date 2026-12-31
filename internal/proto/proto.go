@@ -38,6 +38,7 @@ const (
 	CodeSSH        = "ssh_failed"
 	CodeNotFound   = "app_not_found" // not deployed on the server
 	CodeNoPrevious = "no_previous_release"
+	CodeNoRelease  = "release_not_found" // not one of those that are kept
 	CodeJob        = "job_failed"
 	CodeBackup     = "backup_failed"
 
@@ -71,7 +72,7 @@ func ExitCode(code string) int {
 		return 5
 	case CodeSSH:
 		return 6
-	case CodeServerNotFound, CodeNotFound, CodeNoPrevious:
+	case CodeServerNotFound, CodeNotFound, CodeNoPrevious, CodeNoRelease:
 		return 7
 	}
 	return 1
@@ -90,6 +91,38 @@ type Release struct {
 	HostPort      int       `json:"host_port"`
 	ContainerPort int       `json:"container_port"`
 	DeployedAt    time.Time `json:"deployed_at"`
+	Kind          string    `json:"kind,omitempty"`        // empty: from before this was recorded
+	By            string    `json:"by,omitempty"`          // who, and on which machine
+	RollbackOf    string    `json:"rollback_of,omitempty"` // the release whose version runs again
+	*Source
+}
+
+// How a release came about.
+const (
+	ReleaseDeploy   = "deploy"
+	ReleaseRollback = "rollback"
+	ReleaseRestart  = "restart" // the same version again, e.g. with other env vars
+)
+
+// Source is the git commit a version was built from. A restart or rollback has
+// that of its version.
+type Source struct {
+	Commit  string `json:"commit"`
+	Subject string `json:"subject,omitempty"`
+	Dirty   bool   `json:"dirty,omitempty"` // there were uncommitted changes, too
+}
+
+// ReleaseInfo is a line of `homebase releases`.
+type ReleaseInfo struct {
+	Release
+	Current     bool `json:"current"`
+	CanRollBack bool `json:"can_roll_back"`
+	HasLog      bool `json:"has_log"`
+}
+
+type ReleaseList struct {
+	App      string        `json:"app"`
+	Releases []ReleaseInfo `json:"releases"` // newest first
 }
 
 type App struct {
@@ -121,12 +154,14 @@ type App struct {
 	Seeded bool `json:"seeded,omitempty"`
 	// BackupPaths are the container paths the nightly backup saves. null: not
 	// decided, which status points out when there are volumes; []: none.
-	BackupPaths []string  `json:"backup_paths"`
-	Jobs        []Job     `json:"jobs,omitempty"`
-	Current     *Release  `json:"current,omitempty"`
-	Previous    *Release  `json:"previous,omitempty"`
-	CertByShip  bool      `json:"cert_by_ship,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	BackupPaths []string `json:"backup_paths"`
+	Jobs        []Job    `json:"jobs,omitempty"`
+	Current     *Release `json:"current,omitempty"`
+	Previous    *Release `json:"previous,omitempty"` // the last one of another version
+	// History are the releases before Current, newest first; only the last few.
+	History    []*Release `json:"history,omitempty"`
+	CertByShip bool       `json:"cert_by_ship,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 // StopsFirst tells whether the current release stops before the next one

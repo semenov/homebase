@@ -134,7 +134,8 @@ cd my-app
 homebase deploy                 # build and release it
 homebase status --prod          # URL, health, CPU/memory/disk, releases
 homebase logs --prod -f         # the container's output
-homebase rollback               # back to the previous release
+homebase releases               # who deployed what and when, from which commit
+homebase rollback               # back to the previous release, or `rollback ID` to an older one
 homebase env set API_KEY=… --prod   # secrets live on the server; the app restarts
 homebase db add                 # a Postgres database; the app gets DATABASE_URL
 homebase server                 # the server: domains, memory, Postgres, disk, apps
@@ -222,6 +223,16 @@ so new apps are watched as soon as they are deployed, with nothing to set up per
 
 A job or a nightly backup that fails leaves its systemd service in the state `failed`, which most
 monitoring agents report. `homebase docs` describes the fields of the list.
+
+### Releases and rollback
+
+`homebase releases` lists an app's last five versions: when each was deployed, by whom and from
+which git commit, and the rollbacks and restarts in between. `homebase rollback 20270101-120000`
+runs one of them again. A rollback changes only the code: volumes, the database and env vars stay
+as they are.
+
+A deploy or restart replaces the container, but not its log: `homebase logs --prod --previous` shows
+what ran before, and `--release ID` any release in the list.
 
 ### Private apps
 
@@ -433,7 +444,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase [dir]` | Detect, start and wait for the dev server (`--start`, `--port`, `--env`, `--no-save`, `--timeout`). Same as `homebase start` |
 | `homebase status [--prod\|--local]` | This project: dev server and the deployed app |
 | `homebase ls [--local]` | Every dev server, the apps on your server, and the setup |
-| `homebase logs [-f] [-n 50] [--prod]` | The dev server's (or the app's) output. `logs proxy` shows homebase's own |
+| `homebase logs [-f] [-n 50] [--prod]` | The dev server's (or the app's) output. `--previous` and `--release ID`: an earlier release's. `logs proxy` shows homebase's own |
 | `homebase open [--prod]` | Open it in the browser |
 | `homebase restart [--prod]` / `stop` | Restart, re-reading homebase.toml / stop. `--all` for every dev server |
 | `homebase forget` | Stop the dev server and remove it from homebase. Files are not touched |
@@ -441,7 +452,8 @@ For scripts and agents, every command takes `--json`:
 | `homebase init [--lan]` | Set up this Mac. Safe to run again |
 | `homebase uninstall` | Stop everything homebase runs on this Mac (do this before `brew uninstall`). Settings are kept |
 | `homebase deploy [dir]` | Build and release (`--domain`, `--port`, `--volume`, `--memory`, `--release`, `--remote-build`) |
-| `homebase rollback` | Back to the previous release |
+| `homebase releases` | The app's last releases: when, by whom, from which commit |
+| `homebase rollback [ID]` | Back to the previous release, or to one of the last five versions |
 | `homebase rename NEW [--no-alias] [--domain D]` | Rename the app, keeping its data, releases and running container; the old domain stays an alias |
 | `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container (not redirects) |
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
@@ -490,7 +502,9 @@ homebase deploy ── docker build (linux/amd64|arm64)
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase; an older homebase never replaces a newer one |
 | `/var/lib/ship/` | app state, env vars (mode 0600), database dumps, and in `backup/` the encrypted backups and their key |
 | `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile`; a domain split by path has its own file, `_path-<domain>.caddy` |
-| Docker | containers `ship-<app>-<release>`, images `ship/<app>` (current and previous), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
+| Docker | containers `ship-<app>-<release>`, images `ship/<app>` (the last five versions), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
+
+The logs of earlier releases are in `/var/lib/ship/apps/<app>/releases/`.
 
 Jobs are systemd timers (`ship-job-<app>.<job>`); their results and output are in
 `/var/lib/ship/apps/<app>/jobs/`. A private app has an internal Docker network,

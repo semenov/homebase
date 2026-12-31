@@ -56,6 +56,8 @@ func Main(args []string) int {
 		if err = cmdLogs(rest); err == nil {
 			return 0
 		}
+	case "releases":
+		data, err = cmdReleases(rest)
 	case "rollback":
 		data, err = cmdRollback(rest)
 	case "restart":

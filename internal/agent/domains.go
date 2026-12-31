@@ -190,7 +190,7 @@ func saveNames(a *proto.App) (warnings []string, err error) {
 	if a.Private {
 		// docker can't change the names of a running container, so this
 		// replaces it, like a restart
-		_, err := release(cfg, a, a.Current.Image, a.Current.ContainerPort, 60*time.Second, "")
+		_, err := release(cfg, a, *restartOf(a), 60*time.Second, "")
 		return nil, err
 	}
 	return routeAndSave(cfg, a)
@@ -326,14 +326,13 @@ func cmdRename(args []string) (any, error) {
 		}
 	}
 	var oldImages []string
-	for _, r := range []*proto.Release{n.Current, n.Previous} {
+	retag := func(r *proto.Release) (*proto.Release, error) {
 		if r == nil || !strings.HasPrefix(r.Image, "ship/"+a.Name+":") {
-			continue
+			return r, nil
 		}
 		img := "ship/" + n.Name + ":" + strings.TrimPrefix(r.Image, "ship/"+a.Name+":")
-		if imageExists(r.Image) && !slices.Contains(tagged, img) {
+		if !slices.Contains(tagged, img) && imageExists(r.Image) {
 			if out, err := combined("docker", "tag", r.Image, img); err != nil {
-				undoTags()
 				return nil, &proto.Error{Code: proto.CodeContainer, Message: "docker tag failed", Logs: tail(out, 5)}
 			}
 			tagged = append(tagged, img)
@@ -341,10 +340,17 @@ func cmdRename(args []string) (any, error) {
 		}
 		rr := *r
 		rr.Image = img
-		if r == n.Current {
-			n.Current = &rr
-		} else {
-			n.Previous = &rr
+		return &rr, nil
+	}
+	n.History = slices.Clone(a.History)
+	list := []**proto.Release{&n.Current, &n.Previous}
+	for i := range n.History {
+		list = append(list, &n.History[i])
+	}
+	for _, r := range list {
+		if *r, err = retag(*r); err != nil {
+			undoTags()
+			return nil, err
 		}
 	}
 
@@ -394,6 +400,7 @@ func cmdRename(args []string) (any, error) {
 		}
 	}
 	os.Rename(jobsDir(a.Name), jobsDir(n.Name))
+	os.Rename(releasesDir(a.Name), releasesDir(n.Name))
 	removeJobs(a.Name, nil)
 	if err := syncJobs(&n); err != nil {
 		warnings = append(warnings, "its jobs could not be scheduled: "+err.Error())
@@ -411,7 +418,7 @@ func cmdRename(args []string) (any, error) {
 	if n.Private && n.Current != nil {
 		// a running container can't get another private name: replace it, like a
 		// restart. The old one answers at the old name until then.
-		if _, err := release(cfg, &n, n.Current.Image, n.Current.ContainerPort, 60*time.Second, ""); err != nil {
+		if _, err := release(cfg, &n, *restartOf(&n), 60*time.Second, ""); err != nil {
 			return nil, proto.Errf(proto.CodeContainer, "fix it and run: homebase restart --prod -a "+n.Name,
 				"renamed, but the app did not restart, so it still answers only at http://%s: %v", a.Name, err)
 		}

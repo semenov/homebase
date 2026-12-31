@@ -232,6 +232,28 @@ func (r *Remote) Stream(args ...string) error {
 	return cmd.Run()
 }
 
+// Print runs a shipd command that ends by itself and prints its raw output. Its
+// error is an ordinary one, not JSON among the output.
+func (r *Remote) Print(args ...string) error {
+	var stderr bytes.Buffer
+	cmd := r.command(r.shipd(args...))
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
+		var resp proto.Response
+		if json.Unmarshal(lines[len(lines)-1], &resp) == nil && resp.Error != nil {
+			if len(lines) > 1 && resp.Error.Logs == "" { // what docker says
+				resp.Error.Logs = lastLines(string(bytes.Join(lines[:len(lines)-1], []byte("\n"))), 5)
+			}
+			return resp.Error
+		}
+		return sshError(err, stderr.String())
+	}
+	_, err = os.Stdout.Write(out)
+	return err
+}
+
 // Interactive runs a shipd command with a terminal allocated (for psql).
 func (r *Remote) Interactive(args ...string) error {
 	cmd := exec.Command("ssh", sshArgs(r.Target, "-t", r.shipd(args...))...)

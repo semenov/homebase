@@ -845,7 +845,7 @@ func runRestore(arg, at, from string, env, yes bool) error {
 		return err
 	}
 	if res.Env && res.Deployed {
-		if err := r.Agent(nil, nil, "restart", "--app", app); err != nil { // a container gets its env when it is created
+		if err := r.Agent(nil, nil, "restart", "--app", app, "--by", whoami()); err != nil { // a container gets its env when it is created
 			return err
 		}
 	}

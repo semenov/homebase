@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -49,6 +50,7 @@ func cmdHasImage(args []string) (any, error) {
 // appStatus tells how an app is. all are the apps on the server.
 func appStatus(a *proto.App, all []*proto.App) *proto.AppStatus {
 	st := &proto.AppStatus{App: *a, State: "stopped"}
+	st.History = nil // see cmdReleases
 	st.Database, _ = loadDB(a.Name)
 	st.Jobs = jobStatuses(a, 0)
 	st.Backup = backupStatus(a)
@@ -111,6 +113,8 @@ func cmdLogs(args []string) error {
 	lines := fs.Int("n", 100, "")
 	follow := fs.Bool("f", false, "")
 	since := fs.String("since", "", "")
+	relID := fs.String("release", "", "a release of the history")
+	previous := fs.Bool("previous", false, "the release before the current one")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -118,8 +122,26 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
-	if a.Current == nil {
+	rel := a.Current
+	if *previous {
+		past := pastReleases(a)
+		if len(past) == 0 {
+			return proto.Errf(proto.CodeNoPrevious, "", "app %q has no release before the current one", *name)
+		}
+		rel = past[0]
+	} else if *relID != "" {
+		if rel, err = findRelease(a, *relID); err != nil {
+			return err
+		}
+	}
+	if rel == nil {
 		return proto.Errf(proto.CodeNotFound, "", "app %q has no running release", *name)
+	}
+	if rel != a.Current {
+		if *follow || *since != "" {
+			return proto.Errf(proto.CodeUsage, "use only -n with it", "release %s no longer runs: its log has an end", rel.ID)
+		}
+		return printReleaseLog(os.Stdout, a.Name, rel, *lines)
 	}
 	dargs := []string{"logs", "--timestamps", "--tail", strconv.Itoa(*lines)}
 	if *follow {
@@ -128,35 +150,45 @@ func cmdLogs(args []string) error {
 	if *since != "" {
 		dargs = append(dargs, "--since", *since)
 	}
-	cmd := exec.Command("docker", append(dargs, a.Current.Container)...)
+	cmd := exec.Command("docker", append(dargs, rel.Container)...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stdout
 	return cmd.Run()
 }
 
 func cmdRollback(args []string) (any, error) {
-	return redeploy("rollback", args, func(a *proto.App) (*proto.Release, error) {
-		if a.Previous == nil || !imageExists(a.Previous.Image) {
-			return nil, proto.Errf(proto.CodeNoPrevious, "", "app %q has no previous release to roll back to", a.Name)
+	fs := newFlags("rollback")
+	to := fs.String("to", "", "the release to go back to; default: the previous version")
+	return redeploy(fs, args, func(a *proto.App) (*proto.Release, error) {
+		rel, err := rollbackTarget(a, *to)
+		if err != nil {
+			return nil, err
 		}
-		progress("Rolling back to %s", a.Previous.Image)
-		return a.Previous, nil
+		progress("Rolling back to %s", rel.Image)
+		return &proto.Release{Image: rel.Image, ContainerPort: rel.ContainerPort, Source: rel.Source,
+			Kind: proto.ReleaseRollback, RollbackOf: rel.ID}, nil
 	})
 }
 
 func cmdRestart(args []string) (any, error) {
-	return redeploy("restart", args, func(a *proto.App) (*proto.Release, error) {
+	return redeploy(newFlags("restart"), args, func(a *proto.App) (*proto.Release, error) {
 		if a.Current == nil {
 			return nil, proto.Errf(proto.CodeNotFound, "", "app %q has no release", a.Name)
 		}
-		return a.Current, nil
+		return restartOf(a), nil
 	})
 }
 
+// restartOf is the current version as a new release.
+func restartOf(a *proto.App) *proto.Release {
+	return &proto.Release{Image: a.Current.Image, ContainerPort: a.Current.ContainerPort, Source: a.Current.Source,
+		Kind: proto.ReleaseRestart}
+}
+
 // redeploy releases an image the app already has.
-func redeploy(name string, args []string, pick func(*proto.App) (*proto.Release, error)) (any, error) {
-	fs := newFlags(name)
+func redeploy(fs *flag.FlagSet, args []string, pick func(*proto.App) (*proto.Release, error)) (any, error) {
 	app := fs.String("app", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
+	by := fs.String("by", "", "who does it, for the history")
 	if err := parse(fs, args); err != nil {
 		return nil, err
 	}
@@ -173,7 +205,8 @@ func redeploy(name string, args []string, pick func(*proto.App) (*proto.Release,
 	if err != nil {
 		return nil, err
 	}
-	return release(cfg, a, rel.Image, rel.ContainerPort, *timeout, "")
+	rel.By = *by
+	return release(cfg, a, *rel, *timeout, "")
 }
 
 func cmdDestroy(args []string) (any, error) {
@@ -212,7 +245,8 @@ func cmdDestroy(args []string) (any, error) {
 		}
 		// other apps' routes are made from the records, so this one is saved
 		// without its release before anyone else changes the proxy
-		a.Current, a.Previous, a.Jobs, a.UpdatedAt = nil, nil, nil, time.Now().UTC()
+		clearReleases(a)
+		a.Jobs, a.UpdatedAt = nil, time.Now().UTC()
 		if err := saveApp(a); err != nil {
 			return nil, err
 		}
@@ -227,10 +261,12 @@ func cmdDestroy(args []string) (any, error) {
 	res := map[string]any{"app": a.Name, "destroyed": true, "data_deleted": *data}
 	db, _ := loadDB(a.Name)
 	volumes := volumeNames(a)
+	os.RemoveAll(releasesDir(a.Name)) // the logs
 	if !*data {
 		// keep the app record (without releases), env, database and volumes so a
 		// later deploy picks them up again and `destroy --data` can still find them
-		a.Current, a.Previous, a.Jobs, a.UpdatedAt = nil, nil, nil, time.Now().UTC()
+		clearReleases(a)
+		a.Jobs, a.UpdatedAt = nil, time.Now().UTC()
 		if err := saveApp(a); err != nil {
 			return nil, err
 		}

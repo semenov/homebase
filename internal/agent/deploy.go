@@ -40,6 +40,8 @@ func cmdDeploy(args []string) (any, error) {
 	check := fs.Bool("check", false, "only check the settings (before the image is built)")
 	ip := fs.String("ip", "", "")
 	timeout := fs.Duration("timeout", 60*time.Second, "")
+	by := fs.String("by", "", "who deploys, for the history")
+	source := fs.String("source", "", "the git commit, as JSON")
 	var s settings
 	fs.StringVar(&s.domain, "domain", "", "")
 	fs.StringVar(&s.health, "health", "", "")
@@ -64,6 +66,12 @@ func cmdDeploy(args []string) (any, error) {
 	if !*check && !imageExists(*image) {
 		return nil, proto.Errf(proto.CodeUpload, "", "image %s is not present on the server", *image)
 	}
+	next := proto.Release{Image: *image, ContainerPort: *port, Kind: proto.ReleaseDeploy, By: *by}
+	if *source != "" {
+		if err := json.Unmarshal([]byte(*source), &next.Source); err != nil {
+			return nil, proto.Errf(proto.CodeUsage, "", "invalid --source: %v", err)
+		}
+	}
 	cfg, err := loadServer(*ip)
 	if err != nil {
 		return nil, err
@@ -86,7 +94,7 @@ func cmdDeploy(args []string) (any, error) {
 	if *check {
 		return map[string]string{"app": a.Name}, nil
 	}
-	res, err := release(cfg, a, *image, *port, *timeout, *releaseCmd)
+	res, err := release(cfg, a, next, *timeout, *releaseCmd)
 	if err != nil {
 		return nil, err
 	}
@@ -257,11 +265,12 @@ func defaultDomain(cfg *serverConfig, app string) (string, error) {
 	return "", proto.Errf(proto.CodeConfig, "pass --domain, or set a domain for the server with `homebase server add <host> --domain example.com`", "cannot pick a default domain: server public IP is unknown")
 }
 
-// release starts image as a new container next to the current one, waits until
+// release starts rel's image as a new container next to the current one, waits until
 // it is healthy, points the proxy at it and only then removes the old container.
 // An app that StopsFirst has the old one stopped before anything of the new one
 // runs; it is started again if the new one fails at any point.
-func release(cfg *serverConfig, a *proto.App, image string, containerPort int, timeout time.Duration, releaseCmd string) (*proto.DeployResult, error) {
+// rel has the image, the container port and what the history says about it.
+func release(cfg *serverConfig, a *proto.App, rel proto.Release, timeout time.Duration, releaseCmd string) (*proto.DeployResult, error) {
 	envFile, err := ensureEnvFile(a.Name)
 	if err != nil {
 		return nil, err
@@ -269,16 +278,13 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	if err := ensureNetwork(); err != nil {
 		return nil, err
 	}
-	rel := proto.Release{
-		ID:            time.Now().UTC().Format("20060102-150405"),
-		Image:         image,
-		ContainerPort: containerPort,
-		DeployedAt:    time.Now().UTC(),
+	image, containerPort := rel.Image, rel.ContainerPort
+	rel.DeployedAt = time.Now().UTC()
+	rel.ID = rel.DeployedAt.Format("20060102-150405")
+	if a.Current != nil && a.Current.ID == rel.ID {
+		rel.ID += "b"
 	}
 	rel.Container = "ship-" + a.Name + "-" + rel.ID
-	if a.Current != nil && a.Current.Container == rel.Container {
-		rel.Container += "b"
-	}
 
 	if a.Seeded && a.Current == nil {
 		if err := ownSeededVolumes(a, image); err != nil {
@@ -293,7 +299,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		removeLeftovers(a)
 		if a.Current != nil {
 			if old, err = stopCurrent(a); err != nil {
-				pruneImages(a)
+				pruneReleases(a)
 				return nil, err
 			}
 		}
@@ -387,18 +393,15 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 		return fail(err)
 	}
 
-	was, previous := a.Current, a.Previous
-	if was != nil && was.Image != image {
-		a.Previous = was
-	}
-	a.Current = &rel
+	was, previous, history := a.Current, a.Previous, a.History
+	setCurrent(a, &rel)
 	a.Seeded = false
 	a.UpdatedAt = time.Now().UTC()
 	if err := saveApp(a); err != nil {
 		if old == nil {
 			return nil, err
 		}
-		a.Current, a.Previous = was, previous
+		a.Current, a.Previous, a.History = was, previous, history
 		if !a.Private {
 			route(cfg, a, was.HostPort)
 		}
@@ -411,6 +414,9 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 	if was != nil {
 		progress("Removing previous container %s", was.Container)
 		combined("docker", "stop", "-t", "15", was.Container)
+		if err := saveReleaseLog(a.Name, was); err != nil {
+			progress("Its log could not be kept: %v", err)
+		}
 		combined("docker", "rm", was.Container)
 	}
 	if !a.Private {
@@ -420,7 +426,7 @@ func release(cfg *serverConfig, a *proto.App, image string, containerPort int, t
 			return nil, err
 		}
 	}
-	pruneImages(a)
+	pruneReleases(a)
 	apps, _ := listApps()
 	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
@@ -541,24 +547,5 @@ func allocPort(a *proto.App) (int, error) {
 // discard removes a release that failed to go live, including its image.
 func discard(a *proto.App, container string) {
 	combined("docker", "rm", "-f", container)
-	pruneImages(a)
-}
-
-// pruneImages keeps only the current and previous image of the app.
-func pruneImages(a *proto.App) {
-	out, err := output("docker", "images", "ship/"+a.Name, "--format", "{{.Repository}}:{{.Tag}}")
-	if err != nil {
-		return
-	}
-	keep := map[string]bool{}
-	for _, r := range []*proto.Release{a.Current, a.Previous} {
-		if r != nil {
-			keep[r.Image] = true
-		}
-	}
-	for _, img := range strings.Fields(out) {
-		if !keep[img] {
-			combined("docker", "rmi", img)
-		}
-	}
+	pruneReleases(a)
 }

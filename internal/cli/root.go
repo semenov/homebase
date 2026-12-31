@@ -98,7 +98,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(), checksCmd(),
+		deployCmd(), releasesCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(), checksCmd(),
 		agentsCmd(), docsCmd(), versionC, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -163,7 +163,8 @@ func helpText() string {
 	b.WriteString("\n  " + p.violet("ON YOUR SERVER") + p.dim("  (--prod: status, logs, open, restart, env of the deployed app)") + "\n")
 	rows(18,
 		cmdDoc{"deploy [dir]", "build and release the project (zero downtime)"},
-		cmdDoc{"rollback", "back to the previous release"},
+		cmdDoc{"releases", "who deployed what and when; the last five versions"},
+		cmdDoc{"rollback [ID]", "back to the previous release, or to one of those"},
 		cmdDoc{"rename NEW", "rename the app, keeping its data and old domain"},
 		cmdDoc{"alias", "its other domains: add, rm (not redirects)"},
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},

@@ -34,7 +34,9 @@ Deploy:
    ask the user for their server, then `homebase server add user@host`.
 6. Verify: `homebase status --prod --json`, `data.healthy == true`; else `homebase logs --prod -n 100`.
    On `container_failed`/`health_check_failed` the previous release keeps serving: fix the cause
-   from `error.logs` and deploy again. Bad release: `homebase rollback --json`.
+   from `error.logs` and deploy again. Bad release: `homebase rollback --json`, or
+   `homebase releases --json` and `homebase rollback ID`. The log before the last deploy or restart:
+   `homebase logs --prod --previous`.
 7. Data: the container is replaced on every deploy. Files/SQLite: `volumes = ["/data"]` under
    [deploy] in homebase.toml, write under `$DATA_DIR`. Postgres: `homebase db add`, read
    `$DATABASE_URL`. Migrations: `release = "npm run migrate"` under [deploy].

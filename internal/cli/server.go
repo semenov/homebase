@@ -318,17 +318,20 @@ func machineLines(u *UI, m machineInfo) {
 func logsCmd() *cobra.Command {
 	var follow bool
 	var lines int
-	var since string
+	var since, release string
+	var previous bool
 	c := &cobra.Command{
 		Use:   "logs [proxy]",
 		Short: "Show the dev server's output, or with --prod the deployed app's",
 		Long: `Shows the last lines of the dev server's log. -f keeps following it.
 ` + "`homebase logs proxy`" + ` shows homebase's own proxy.
-With --prod: the deployed app's container logs from the server.`,
+With --prod: the deployed app's container logs from the server. A deploy, rollback or
+restart starts a new container; --previous shows what the one before it printed, and
+--release ID that of any release that ` + "`homebase releases`" + ` lists.`,
 		Args:      cobra.MaximumNArgs(1),
 		ValidArgs: []string{"proxy"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if flagProd {
+			if flagProd || previous || release != "" { // a dev server has no releases
 				if len(args) > 0 {
 					return errf(CodeUsage, "", "--prod shows the deployed app's logs; it takes no argument")
 				}
@@ -342,6 +345,15 @@ With --prod: the deployed app's container logs from the server.`,
 				}
 				if since != "" {
 					a = append(a, "--since", since)
+				}
+				if previous {
+					a = append(a, "--previous")
+				}
+				if release != "" {
+					a = append(a, "--release", release)
+				}
+				if !follow {
+					return r.Print(a...)
 				}
 				if err := r.Stream(a...); err != nil {
 					if e := sshError(err, ""); e != err {
@@ -386,6 +398,9 @@ With --prod: the deployed app's container logs from the server.`,
 	c.Flags().IntVarP(&lines, "lines", "n", 50, "how many lines to show")
 	c.Flags().StringVar(&since, "since", "", "with --prod: only lines newer than this, e.g. 10m")
 	c.Flags().BoolVar(&flagProd, "prod", false, "the deployed app's logs, from the server")
+	c.Flags().BoolVar(&previous, "previous", false, "the deployed app before its last deploy, rollback or restart")
+	c.Flags().StringVar(&release, "release", "", "the deployed app's release with this ID, see \"homebase releases\"")
+	c.MarkFlagsMutuallyExclusive("previous", "release")
 	return c
 }
 
@@ -465,7 +480,7 @@ func restartCmd() *cobra.Command {
 				if all {
 					return errf(CodeUsage, "", "--all only works on this Mac")
 				}
-				return prodRelease("restart", "restarted", max(timeout, 90*time.Second))
+				return prodRelease("restarted", max(timeout, 90*time.Second), "restart")
 			}
 			if err := macOnly(); err != nil {
 				return err

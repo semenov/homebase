@@ -120,6 +120,23 @@ Migrations: `release = "npm run migrate"` under [deploy]. It runs once in the ne
 the app's env and volumes, before traffic switches; if it fails (`release_command_failed`),
 the old release keeps serving. It does not run on rollback or restart.
 
+### Releases, rollback and old logs
+
+    homebase releases                       who deployed what and when, from which git commit
+    homebase rollback                       back to the previous version (again: forth)
+    homebase rollback 20270101-120000       to the version of that release
+    homebase logs --prod --previous         what ran before the last deploy, rollback or restart
+    homebase logs --prod --release ID       the log of any release in the list
+
+The server keeps the last five versions of an app, with the current one: their images, and the
+logs of their containers (as much as Docker had, up to 30 MB each, compressed). Restarts are
+in the list, too; `env set --prod` is one. A deploy with uncommitted changes says so. With less than a
+tenth of the disk free, only the images of the current and the previous version stay.
+
+A rollback changes only the code. Files in volumes, the database, env vars and the settings under
+[deploy] stay as they are now, so check that the older version can read the newer data.
+Releases made before homebase kept a history show no author and commit, and have no log.
+
 ### Files in volumes
 
     homebase volume ls [/data/...]              the volumes, or the files at a path
@@ -414,11 +431,13 @@ On your server:
 
     homebase deploy [dir]           build and release (see above)
     homebase status --prod          URL, state, health, CPU/memory/disk, releases
-    homebase logs --prod [-n 50] [-f] [--since 10m]
+    homebase logs --prod [-n 50] [-f] [--since 10m] [--previous | --release ID]
     homebase restart --prod         restart the current release (zero downtime, except with
                                     `ports` or `stop_first`; the same for rollback)
     homebase open --prod            open the deployed app
-    homebase rollback               back to the previous release (zero downtime)
+    homebase releases               the last releases: when, by whom, which commit (see above)
+    homebase rollback [ID]          back to the previous release, or to one of the last five
+                                    versions (zero downtime)
     homebase rename NEW [--no-alias] rename the app, keeping data; old domain stays an alias
     homebase alias [add|rm D]       the app's other domains (not redirects)
     homebase env --prod [--reveal]  env vars, stored on the server (0600); secrets go here
@@ -472,6 +491,8 @@ table. `homebase ls` returns {"servers": [...], "machine": {...}, "deployed": {.
 
 Deploy result: url, aliases, tls, release.id, warnings[] (e.g. the certificate is not issued
 yet because DNS does not point at the server), context (what went into the image).
+`releases`: app, releases, newest first (id, current, kind: deploy|rollback|restart, deployed_at, by,
+commit, subject, dirty, rollback_of, can_roll_back, has_log).
 `status --prod`: url, domain, aliases, state, healthy, restarts, oom_kills (> 0: raise
 `memory`), current and previous release, database, volumes, volume_prefix (set after a
 rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, database_bytes).
@@ -514,7 +535,8 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     ssh_failed              6     `ssh user@host` must work without a password prompt
     server_not_found        7     no dev server here: run `homebase`, or pass -a NAME
     app_not_found           7     not deployed on the server: `homebase deploy`
-    no_previous_release     7     nothing to roll back to
+    no_previous_release     7     nothing to roll back to, or its image is gone
+    release_not_found       7     no such release is kept: see `homebase releases`
     internal                1     anything else
 
 ## Rules for agents
@@ -524,7 +546,8 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
   around it: an older one loses settings of the deployed apps.
 - Prefer `homebase --json` over starting dev servers yourself, and `homebase deploy` over
   manual ssh/docker/nginx work.
-- Never run `homebase logs -f`; use `homebase logs -n 100` (or `--prod`).
+- Never run `homebase logs -f`; use `homebase logs -n 100` (or `--prod`). If the app crashed and was
+  restarted or deployed since, the cause is in `homebase logs --prod --previous`.
 - Secrets go to the server with `homebase env set KEY=value --prod`; never put them in
   homebase.toml, which is committed.
 - Ask before `homebase init`, `uninstall` and `server add`: they change the whole machine

@@ -107,10 +107,15 @@ func runDeploy(arg string, o deployOpts) error {
 	if err != nil {
 		return err
 	}
+	source := gitSource(dir) // now, as the build takes a while
 	tag := fmt.Sprintf("ship/%s:%s", name, time.Now().UTC().Format("20060102-150405"))
 
 	args := []string{"deploy", "--app", name, "--image", tag, "--port", strconv.Itoa(port),
-		"--timeout", o.timeout.String()}
+		"--timeout", o.timeout.String(), "--by", whoami()}
+	if source != nil {
+		b, _ := json.Marshal(source)
+		args = append(args, "--source", string(b))
+	}
 	if ip := PublicIP(server); ip != "" {
 		args = append(args, "--ip", ip)
 	}
