@@ -120,6 +120,24 @@ Migrations: `release = "npm run migrate"` under [deploy]. It runs once in the ne
 the app's env and volumes, before traffic switches; if it fails (`release_command_failed`),
 the old release keeps serving. It does not run on rollback or restart.
 
+### Secrets and required variables
+
+Variables of the deployed app are stored on the server, and setting one restarts the app. They can
+be set before the first deploy. To keep a secret out of the command and the shell's history:
+
+    homebase env set API_KEY --prod                  asks for the value, without showing it
+    pbpaste | homebase env set API_KEY --prod        reads it from standard input
+    homebase env set --from-file API_KEY=PATH --prod the contents of a file (repeatable, - is stdin)
+
+Newlines at the end are left out; a value has one line and up to 64 KB. Without --prod only
+KEY=VALUE works, since [env] in homebase.toml is committed.
+
+`required_env = ["API_KEY", "DATABASE_URL"]` under [deploy] lists names of variables the app can't
+do without. If the server has no value for one (or an empty one), `homebase deploy` stops before
+the build with `env_missing`, which names them, and the running release stays. Only a deploy checks
+this, not rollback, restart or `env unset`. `PORT` and `DATA_DIR` are set by homebase and don't
+belong there. homebase before v0.15 ignores the list.
+
 ### Releases, rollback and old logs
 
     homebase releases                       who deployed what and when, from which git commit
@@ -417,6 +435,7 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     volumes = ["/data"]                   # persistent paths
     release = "npm run migrate"           # runs before traffic switches
     memory = "256m"                       # removing it removes the limit
+    required_env = ["API_KEY"]            # no deploy until these are set on the server
     backup = ["/data"]                    # what the nightly backup saves; [] = nothing
     public = false                        # private: no domain, only other apps reach it
     name = "my-api"                       # app name on the server, if not `name`
@@ -460,6 +479,8 @@ On your server:
     homebase alias [add|rm D]       the app's other domains (not redirects)
     homebase env --prod [--reveal]  env vars, stored on the server (0600); secrets go here
     homebase env set K=V --prod     set and restart (--no-restart to skip)
+    homebase env set K --prod       the same, but asks for the value or reads it from a pipe
+    homebase env set --from-file K=PATH --prod   the value is in a file (repeatable)
     homebase env unset K --prod
     homebase db add|info            Postgres database for the app; DATABASE_URL
     homebase db shell [-c "SQL"]    psql (interactive, or one statement with -c)
@@ -537,6 +558,7 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     dependencies_missing    3     run the install command in the hint
     server_not_ready        3     the server lacks Docker or a proxy: server add --install
     homebase_outdated       3     a newer homebase set up the server: update this one, see the hint
+    env_missing             3     variables in required_env aren't set on the server; see the hint
     build_failed            4     docker build failed; see logs
     upload_failed           4     the image didn't reach the server
     port_in_use             5     another program holds the port: --port N
@@ -567,8 +589,10 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
   manual ssh/docker/nginx work.
 - Never run `homebase logs -f`; use `homebase logs -n 100` (or `--prod`). If the app crashed and was
   restarted or deployed since, the cause is in `homebase logs --prod --previous`.
-- Secrets go to the server with `homebase env set KEY=value --prod`; never put them in
-  homebase.toml, which is committed.
+- Secrets go to the server with `homebase env set --from-file KEY=PATH --prod`, or through a pipe
+  into `homebase env set KEY --prod`, so that the value is not in the command; never put them in
+  homebase.toml, which is committed. List the names of those the app needs in `required_env`. On
+  `env_missing`, ask the user for the values you don't have; don't make them up or empty the list.
 - Ask before `homebase init`, `uninstall` and `server add`: they change the whole machine
   or the server. Never expose a dev server on this Mac to the internet by other means
   (ngrok, cloudflared, port forwarding); deploy it instead.

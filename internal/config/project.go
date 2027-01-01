@@ -58,6 +58,9 @@ type Deploy struct {
 	// Backup lists the paths in volumes that the nightly backup saves. nil:
 	// not decided; empty: nothing.
 	Backup *[]string `toml:"backup"`
+	// RequiredEnv are variables that must be set on the server, or a deploy
+	// stops before the build.
+	RequiredEnv []string `toml:"required_env,omitempty"`
 	// Public = false: no domain and no proxy route, only other apps on the
 	// server reach it. nil keeps what the app is (a new one is public).
 	Public *bool       `toml:"public"`

@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,15 +33,23 @@ func ensureEnvFile(app string) (string, error) {
 	return envPath(app), nil
 }
 
-// env: shipd env list|set|unset --app X [KEY=VALUE | KEY]...
+// maxVar is how long KEY=VALUE can be: docker reads env files line by line, up
+// to 64 KB each, and with a longer one the app could not start any more.
+const maxVar = 64<<10 - 2
+
+// env: shipd env list|set|unset|missing --app X [KEY=VALUE | KEY]...
+// set --stdin reads the KEY=VALUE pairs from stdin, separated by NUL bytes:
+// other processes could see them among the arguments, and sudo logs those.
+// missing lists those of the keys that have no value.
 func cmdEnv(args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, proto.Errf(proto.CodeUsage, "", "usage: env list|set|unset --app NAME ...")
+		return nil, proto.Errf(proto.CodeUsage, "", "usage: env list|set|unset|missing --app NAME ...")
 	}
 	op := args[0]
 	fs := newFlags("env " + op)
 	name := fs.String("app", "", "")
 	reveal := fs.Bool("reveal", false, "")
+	stdin := fs.Bool("stdin", false, "")
 	if err := parse(fs, args[1:]); err != nil {
 		return nil, err
 	}
@@ -55,9 +64,20 @@ func cmdEnv(args []string) (any, error) {
 			err = nil
 		}
 	case "set":
-		env, err = changeEnv(*name, fs.Args(), nil)
+		set := fs.Args()
+		if *stdin {
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return nil, err
+			}
+			set = strings.Split(string(b), "\x00")
+		}
+		env, err = changeEnv(*name, set, nil)
 	case "unset":
 		env, err = changeEnv(*name, nil, fs.Args())
+	case "missing":
+		missing, err := missingEnv(*name, fs.Args())
+		return map[string]any{"app": *name, "missing": missing}, err
 	default:
 		err = proto.Errf(proto.CodeUsage, "", "unknown env operation %q", op)
 	}
@@ -74,13 +94,31 @@ func cmdEnv(args []string) (any, error) {
 	return map[string]any{"app": *name, "env": out}, nil
 }
 
+// missingEnv returns those of the keys that are not set, or empty.
+func missingEnv(app string, keys []string) ([]string, error) {
+	env, _, err := readEnv(envPath(app))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	missing := []string{}
+	for _, k := range keys {
+		if env[k] == "" {
+			missing = append(missing, k)
+		}
+	}
+	return missing, nil
+}
+
 // changeEnv sets KEY=VALUE pairs and removes keys, and returns the env. The app
 // may not exist yet: its first deploy finds them.
 func changeEnv(app string, set, unset []string) (map[string]string, error) {
 	for _, kv := range set {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || k == "" || strings.ContainsAny(k, " \t") {
-			return nil, proto.Errf(proto.CodeUsage, "use KEY=VALUE", "invalid assignment %q", kv)
+			return nil, proto.Errf(proto.CodeUsage, "use KEY=VALUE", "invalid variable name %q", k) // not the value: it may be a secret
+		}
+		if len(kv) > maxVar {
+			return nil, proto.Errf(proto.CodeUsage, "put it into a volume (`homebase volume push`)", "value of %s is too long: docker takes up to 64 KB", k)
 		}
 		if strings.ContainsAny(v, "\n\r") {
 			return nil, proto.Errf(proto.CodeUsage, "", "value of %s contains a newline, which docker env files do not support", k)

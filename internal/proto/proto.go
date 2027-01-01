@@ -27,6 +27,7 @@ const (
 	CodeServerNotFound = "server_not_found" // no dev server for this folder
 
 	// deploys
+	CodeEnvMissing = "env_missing" // not all of required_env is set on the server
 	CodeBuild      = "build_failed"
 	CodeUpload     = "upload_failed"
 	CodeContainer  = "container_failed"
@@ -63,7 +64,7 @@ func ExitCode(code string) int {
 	switch code {
 	case CodeUsage, CodeConfirm:
 		return 2
-	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady, CodeOutdated:
+	case CodeConfig, CodeStackUnknown, CodeDepsMissing, CodeServerNotReady, CodeOutdated, CodeEnvMissing:
 		return 3
 	case CodeBuild, CodeUpload:
 		return 4

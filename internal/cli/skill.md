@@ -46,8 +46,10 @@ Deploy:
    [deploy]; they are backed up nightly (`homebase backup ls`, `restore`, `test`). An app only other apps may reach: `public = false` under [deploy].
    Two apps on one domain (a site beside an API): `paths = ["/v1/*"]` in one, none in the other.
    Not a website (UDP, own TLS): `ports = ["8443/tcp", "3478/udp"]`, `health = "tls:8443"`.
-8. Secrets: `homebase env set KEY=value --prod` (stored on the server). Never put them in
-   homebase.toml, which is committed.
+8. Secrets: `homebase env set --from-file KEY=PATH --prod`, or pipe the value into
+   `homebase env set KEY --prod` (stored on the server). Never put them in homebase.toml, which is
+   committed. Names of those the app can't do without: `required_env = ["KEY"]` under [deploy]; a
+   deploy without them stops before the build with `env_missing`.
 
 Rules:
 

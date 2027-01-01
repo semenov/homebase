@@ -162,6 +162,9 @@ func runDeploy(arg string, o deployOpts) error {
 	if err := r.Agent(nil, nil, append(args, "--check")...); err != nil {
 		return err
 	}
+	if err := checkRequiredEnv(r, name, d.RequiredEnv); err != nil {
+		return err
+	}
 
 	remote := o.remoteBuild || d.Build == "remote"
 	if !remote && exec.Command("docker", "info").Run() != nil {
@@ -263,6 +266,53 @@ func directPort(d *config.Deploy) int {
 	return 0
 }
 
+// checkRequiredEnv fails if variables in required_env have no value on the server.
+func checkRequiredEnv(r *Remote, app string, required []string) error {
+	if len(required) == 0 {
+		return nil
+	}
+	var res struct {
+		Missing []string `json:"missing"`
+	}
+	if err := r.Agent(nil, &res, append([]string{"env", "missing", "--app", app}, required...)...); err != nil {
+		return err
+	}
+	return missingEnvError(res.Missing)
+}
+
+func missingEnvError(missing []string) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	target := " --prod" // the same app as this deploy's
+	if flagApp != "" {
+		target += " -a " + shellQuote(flagApp)
+	}
+	if flagServer != "" {
+		target += " -s " + shellQuote(flagServer)
+	}
+	var hints, set []string
+	for _, k := range missing {
+		if k != "DATABASE_URL" {
+			set = append(set, k)
+		}
+	}
+	if len(set) == 1 {
+		hints = append(hints, fmt.Sprintf("set it with `homebase env set %s%s`, which asks for the value, or `homebase env set --from-file %s=PATH%s`", set[0], target, set[0], target))
+	} else if len(set) > 1 {
+		cmd := "homebase env set"
+		for _, k := range set {
+			cmd += " --from-file " + k + "=PATH"
+		}
+		hints = append(hints, "set them with `"+cmd+target+"`, or one by one with `homebase env set KEY"+target+"`, which asks for the value")
+	}
+	if len(set) < len(missing) {
+		hints = append(hints, "`homebase db add"+strings.TrimPrefix(target, " --prod")+"` creates a database and sets DATABASE_URL")
+	}
+	return errf(proto.CodeEnvMissing, strings.Join(hints, "; ")+"; then deploy again",
+		"nothing was built: the server has no value for %s (required_env in %s)", strings.Join(missing, ", "), config.ProjectFile)
+}
+
 // checkDeploy finds mistakes in the [deploy] table.
 func checkDeploy(d *config.Deploy, domain string) error {
 	if _, err := proto.CleanPorts(d.Ports); err != nil {
@@ -279,6 +329,14 @@ func checkDeploy(d *config.Deploy, domain string) error {
 	}
 	if d.Public != nil && !*d.Public && cmp.Or(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
+	}
+	for i, k := range d.RequiredEnv {
+		switch {
+		case k == "" || strings.ContainsAny(k, "= \t\r\n") || strings.HasPrefix(k, "-"):
+			return errf(CodeConfig, `list only names: required_env = ["API_KEY"]; the values go to the server with homebase env set`, "required_env under [deploy]: entry %d is not a variable name", i+1)
+		case k == "PORT" || k == "DATA_DIR":
+			return errf(CodeConfig, "remove it from required_env", "homebase sets %s itself", k)
+		}
 	}
 	if d.Backup != nil {
 		for _, p := range *d.Backup {

@@ -136,7 +136,7 @@ homebase status --prod          # URL, health, CPU/memory/disk, releases
 homebase logs --prod -f         # the container's output
 homebase releases               # who deployed what and when, from which commit
 homebase rollback               # back to the previous release, or `rollback ID` to an older one
-homebase env set API_KEY=… --prod   # secrets live on the server; the app restarts
+homebase env set API_KEY --prod # asks for the secret; it lives on the server, the app restarts
 homebase db add                 # a Postgres database; the app gets DATABASE_URL
 homebase server                 # the server: domains, memory, Postgres, disk, apps
 ```
@@ -330,6 +330,31 @@ the other app. Its data, domain and aliases stay (`paths` apply on the aliases t
 have no downtime, but clients reconnect once, as with any deploy of that app; the other paths
 answer 404 until the second app is deployed.
 
+### Secrets
+
+An app's secrets live on the server, not in the project. To keep a value out of the command and
+your shell's history, let homebase ask for it, or give it a file or a pipe:
+
+```sh
+homebase env set API_KEY --prod                             # asks, without showing it
+homebase env set --from-file API_KEY=secrets/key --prod     # from a file (repeatable)
+pbpaste | homebase env set API_KEY --prod                   # from a pipe
+```
+
+`homebase env set LOG_LEVEL=debug --prod` still works for what isn't secret. If the app can't do
+without some variables, list their names in homebase.toml:
+
+```toml
+[deploy]
+required_env = ["API_KEY", "DATABASE_URL"]
+```
+
+A deploy then stops before the build while the server has no value for one of them, and says which:
+
+```
+  ✗ nothing was built: the server has no value for API_KEY (required_env in homebase.toml)  [env_missing]
+```
+
 ### What gets built
 
 | Project | Image |
@@ -379,6 +404,7 @@ stop_first = true                  # never run two releases at once; `ports` imp
 volumes = ["/data"]                # persistent paths
 release = "npm run migrate"        # runs before traffic switches
 memory = "256m"                    # memory limit
+required_env = ["API_KEY"]         # no deploy until these are set on the server ("Secrets")
 backup = ["/data"]                 # what the nightly backup saves from the volumes
 public = false                     # no domain: only other apps on the server reach it
 
@@ -462,7 +488,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase open [--prod]` | Open it in the browser |
 | `homebase restart [--prod]` / `stop` | Restart, re-reading homebase.toml / stop. `--all` for every dev server |
 | `homebase forget` | Stop the dev server and remove it from homebase. Files are not touched |
-| `homebase env [set K=V \| unset K] [--prod]` | `[env]` in homebase.toml, or the app's variables on the server |
+| `homebase env [set K=V \| unset K] [--prod]` | `[env]` in homebase.toml, or the app's variables on the server. With `--prod` also `set K` (asks, or reads a pipe) and `set --from-file K=PATH` |
 | `homebase init [--lan]` | Set up this Mac. Safe to run again |
 | `homebase uninstall` | Stop everything homebase runs on this Mac (do this before `brew uninstall`). Settings are kept |
 | `homebase deploy [dir]` | Build and release (`--domain`, `--port`, `--volume`, `--memory`, `--release`, `--remote-build`) |

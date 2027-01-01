@@ -197,7 +197,7 @@ func TestEnv(t *testing.T) {
 	if _, err := os.Stat(appDir("web")); err == nil {
 		t.Error("looking at the env made a folder")
 	}
-	for _, bad := range []string{"A", "=1", "A B=1", "A=1\n2"} {
+	for _, bad := range []string{"A", "=1", "A B=1", "A=1\n2", "A=" + strings.Repeat("x", 64<<10)} {
 		if _, err := changeEnv("web", []string{bad}, nil); code(err) != proto.CodeUsage {
 			t.Errorf("%q: %v", bad, err)
 		}
@@ -234,6 +234,45 @@ func TestEnv(t *testing.T) {
 	}
 	if fi, _ := os.Stat(envPath("web")); fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", fi.Mode())
+	}
+	if _, err := changeEnv("web", []string{"MY KEY=secret"}, nil); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestMissingEnv(t *testing.T) {
+	useState(t)
+	// an app that was never deployed has none, and asking makes no folder
+	if got, err := missingEnv("new", []string{"A", "B"}); err != nil || !reflect.DeepEqual(got, []string{"A", "B"}) {
+		t.Errorf("%v %v", got, err)
+	}
+	if _, err := os.Stat(appDir("new")); err == nil {
+		t.Error("looking at the env made a folder")
+	}
+	changeEnv("web", []string{"A=1", "EMPTY="}, nil)
+	if got, err := missingEnv("web", []string{"C", "A", "EMPTY"}); err != nil || !reflect.DeepEqual(got, []string{"C", "EMPTY"}) {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := missingEnv("web", []string{"A"}); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestEnvFromStdin(t *testing.T) {
+	useState(t)
+	in := filepath.Join(t.TempDir(), "in")
+	os.WriteFile(in, []byte("A=it's $HOME = \"x\"\x00B=\xff"), 0o600)
+	f, _ := os.Open(in)
+	defer f.Close()
+	old := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = old }()
+	if _, err := cmdEnv([]string{"set", "--app", "web", "--stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	env, _, _ := readEnv(envPath("web"))
+	if want := (map[string]string{"A": "it's $HOME = \"x\"", "B": "\xff"}); !reflect.DeepEqual(env, want) {
+		t.Errorf("%q", env)
 	}
 }
 

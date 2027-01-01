@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -408,17 +407,11 @@ func runOffsite() error {
 
 // readKey takes the key from stdin; typed, it isn't shown.
 func readKey() (string, error) {
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		step("The key of the backups (`homebase backup key` showed it):")
-		stty := func(arg string) {
-			c := exec.Command("stty", arg)
-			c.Stdin = os.Stdin
-			c.Run()
-		}
-		stty("-echo")
-		defer stty("echo")
+	text, err := readHidden("The key of the backups (`homebase backup key` showed it):")
+	if err != nil {
+		return "", errf(CodeUsage, "", "can't read the key: %v", err)
 	}
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, _, _ := strings.Cut(text, "\n")
 	if line = strings.TrimSpace(line); line == "" {
 		return "", errf(CodeUsage, "it is in your password manager if you put it there; give it on standard input", "the backups can't be read without their key")
 	}

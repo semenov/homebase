@@ -1,14 +1,20 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -359,7 +365,12 @@ where secrets go. Changing them restarts the app.
 
   homebase env [--prod]                list (prod values are hidden unless --reveal)
   homebase env set K=V [K2=V2] [--prod] set, then restart
-  homebase env unset K... [--prod]      remove, then restart`,
+  homebase env unset K... [--prod]      remove, then restart
+
+To keep a secret out of the command and the shell's history:
+
+  homebase env set K --prod                    asks for it; or reads it from a pipe
+  homebase env set --from-file K=PATH --prod   the contents of a file (repeatable)`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return runEnv("list", nil, reveal, noRestart) },
 	}
@@ -368,8 +379,25 @@ where secrets go. Changing them restarts the app.
 	ls := &cobra.Command{Use: "ls", Aliases: []string{"list"}, Short: "List the variables", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return runEnv("list", nil, reveal, noRestart) }}
 	ls.Flags().BoolVar(&reveal, "reveal", false, "show prod values")
-	set := &cobra.Command{Use: "set KEY=VALUE...", Short: "Set variables and restart", Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return runEnv("set", args, reveal, noRestart) }}
+	var files []string
+	set := &cobra.Command{Use: "set KEY=VALUE... | KEY | --from-file KEY=PATH", Short: "Set variables and restart",
+		Long: `Sets variables and restarts. In homebase.toml, or with --prod on the server.
+
+With --prod a secret can stay out of the command and the shell's history: with only
+a KEY its value is asked for, or read from standard input, and --from-file reads it
+from a file. Newlines at the end are left out.`,
+		Example: `  homebase env set LOG_LEVEL=debug --prod
+  homebase env set API_KEY --prod
+  pbpaste | homebase env set API_KEY --prod
+  homebase env set --from-file API_KEY=secrets/api-key --prod`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			args, err := envValues(args, files)
+			if err != nil {
+				return err
+			}
+			return runEnv("set", args, reveal, noRestart)
+		}}
+	set.Flags().StringArrayVar(&files, "from-file", nil, "KEY=PATH: take the value from a file, - is standard input (repeatable; only with --prod)")
 	unset := &cobra.Command{Use: "unset KEY...", Short: "Remove variables and restart", Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error { return runEnv("unset", args, reveal, noRestart) }}
 	for _, sc := range []*cobra.Command{set, unset} {
@@ -377,6 +405,110 @@ where secrets go. Changing them restarts the app.
 	}
 	c.AddCommand(ls, set, unset)
 	return c
+}
+
+// envValues returns KEY=VALUE pairs: the ones in args, with the value of a lone
+// KEY from stdin, and those of files, which are KEY=PATH.
+func envValues(args, files []string) ([]string, error) {
+	if len(args)+len(files) == 0 {
+		return nil, errf(CodeUsage, "homebase env set KEY=VALUE, or KEY to be asked for the value", "no variable to set")
+	}
+	var pairs, stdin []string
+	for _, a := range args {
+		if strings.Contains(a, "=") {
+			pairs = append(pairs, a)
+		} else {
+			stdin = append(stdin, a)
+		}
+	}
+	type source struct{ key, path string }
+	var sources []source
+	for _, f := range files {
+		k, path, ok := strings.Cut(f, "=")
+		switch {
+		case !ok || k == "" || path == "":
+			return nil, errf(CodeUsage, "", "expected --from-file KEY=PATH, got %q", f)
+		case path == "-":
+			stdin = append(stdin, k)
+		default:
+			sources = append(sources, source{k, path})
+		}
+	}
+	if !flagProd && len(stdin)+len(sources) > 0 {
+		return nil, errf(CodeUsage, "add --prod for the deployed app, or use KEY=VALUE for the dev server", "without --prod the value would go into %s, which is committed", config.ProjectFile)
+	}
+	if len(stdin) > 1 {
+		return nil, errf(CodeUsage, "use --from-file KEY=PATH, or one command for each", "standard input has one value, not those of %s", strings.Join(stdin, ", "))
+	}
+	add := func(key, value, from string) error {
+		value = strings.TrimRight(value, "\r\n")
+		switch {
+		case value == "":
+			return errf(CodeUsage, "", "no value for %s: %s is empty", key, from)
+		case strings.Contains(value, "\x00"):
+			return errf(CodeUsage, "", "the value of %s is not text: %s has NUL bytes", key, from)
+		}
+		pairs = append(pairs, key+"="+value)
+		return nil
+	}
+	for _, s := range sources {
+		b, err := os.ReadFile(s.path)
+		if err != nil {
+			return nil, errf(CodeUsage, "", "can't read the value of %s: %v", s.key, err)
+		}
+		if err := add(s.key, string(b), s.path); err != nil {
+			return nil, err
+		}
+	}
+	for _, k := range stdin {
+		value, err := readHidden("The value of " + k + " (it isn't shown):")
+		if err != nil {
+			return nil, errf(CodeUsage, "", "can't read the value of %s: %v", k, err)
+		}
+		if err := add(k, value, "standard input"); err != nil {
+			return nil, err
+		}
+	}
+	return pairs, nil
+}
+
+// readHidden reads all of stdin; at a terminal it asks for one line, which isn't
+// shown while it's typed.
+func readHidden(prompt string) (string, error) {
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		b, err := io.ReadAll(os.Stdin)
+		return string(b), err
+	}
+	step("%s", prompt)
+	stty := func(arg string) {
+		c := exec.Command("stty", arg)
+		c.Stdin = os.Stdin
+		c.Run()
+	}
+	// Ctrl-C must not leave the terminal without echo
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(interrupted)
+	stty("-echo")
+	defer stty("echo")
+	type result struct {
+		line string
+		err  error
+	}
+	read := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err == io.EOF {
+			err = nil
+		}
+		read <- result{line, err}
+	}()
+	select {
+	case r := <-read:
+		return r.line, r.err
+	case <-interrupted:
+		return "", errors.New("interrupted")
+	}
 }
 
 func runEnv(op string, args []string, reveal, noRestart bool) error {
@@ -463,16 +595,21 @@ func prodEnv(op string, args []string, reveal, noRestart bool) error {
 	if err != nil {
 		return err
 	}
-	a := []string{"env", op, "--app", app}
-	if reveal {
-		a = append(a, "--reveal")
-	}
 	var res struct {
 		App       string            `json:"app"`
 		Env       map[string]string `json:"env"`
 		Restarted bool              `json:"restarted"`
 	}
-	if err := r.Agent(nil, &res, append(a, args...)...); err != nil {
+	if op == "set" {
+		err = setProdEnv(r, app, args, &res)
+	} else {
+		a := []string{"env", op, "--app", app}
+		if reveal {
+			a = append(a, "--reveal")
+		}
+		err = r.Agent(nil, &res, append(a, args...)...)
+	}
+	if err != nil {
 		return err
 	}
 	if op != "list" && !noRestart {
@@ -486,6 +623,12 @@ func prodEnv(op string, args []string, reveal, noRestart bool) error {
 		}
 	})
 	return nil
+}
+
+// setProdEnv sets KEY=VALUE pairs on the server. They go through stdin, as they
+// may be secrets: `ps` and the server's log of sudo show the arguments.
+func setProdEnv(r *Remote, app string, pairs []string, out any) error {
+	return r.Agent(strings.NewReader(strings.Join(pairs, "\x00")), out, "env", "set", "--app", app, "--stdin")
 }
 
 // ---- the server -----------------------------------------------------------
