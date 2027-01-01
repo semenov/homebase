@@ -335,6 +335,12 @@ restart starts a new container; --previous shows what the one before it printed,
 				if len(args) > 0 {
 					return errf(CodeUsage, "", "--prod shows the deployed app's logs; it takes no argument")
 				}
+				if previous && release != "" {
+					return errf(CodeUsage, "", "pass --previous or --release, not both")
+				}
+				if follow && (previous || release != "") {
+					return errf(CodeUsage, "without them, -f follows the release that is running", "-f doesn't go with --previous or --release")
+				}
 				r, app, err := prodTarget()
 				if err != nil {
 					return err
@@ -400,7 +406,6 @@ restart starts a new container; --previous shows what the one before it printed,
 	c.Flags().BoolVar(&flagProd, "prod", false, "the deployed app's logs, from the server")
 	c.Flags().BoolVar(&previous, "previous", false, "the deployed app before its last deploy, rollback or restart")
 	c.Flags().StringVar(&release, "release", "", "the deployed app's release with this ID, see \"homebase releases\"")
-	c.MarkFlagsMutuallyExclusive("previous", "release")
 	return c
 }
 
