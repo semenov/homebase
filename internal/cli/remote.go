@@ -62,7 +62,10 @@ func sshError(err error, stderr string) error {
 // Connect checks the connection and installs or updates shipd, homebase's
 // helper on the server, if needed. It never replaces a newer shipd: an older
 // one drops the settings it doesn't know when it rewrites an app's record.
-func Connect(target string) (*Remote, error) { return connect(target, agentbin.Get) }
+func Connect(target string) (*Remote, error) { return connect(target, shipdBinary) }
+
+// shipdBinary is the shipd to install; tests have their own.
+var shipdBinary = agentbin.Get
 
 func connect(target string, shipdFor func(arch string) ([]byte, error)) (*Remote, error) {
 	r := &Remote{Target: target}

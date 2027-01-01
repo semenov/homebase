@@ -5,7 +5,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/semenov/homebase/internal/config"
 	"github.com/semenov/homebase/internal/proto"
 )
 
@@ -29,7 +28,7 @@ asked every minute. ` + "`homebase docs`" + ` describes the fields.`,
 			if err != nil {
 				return err
 			}
-			host, err := resolveServer(cfg, &config.Deploy{})
+			host, err := resolveServer(cfg, nil)
 			if err != nil {
 				return err
 			}

@@ -33,7 +33,11 @@ var (
 
 // resolveServer picks the server: --server, [deploy] server in homebase.toml,
 // $HOMEBASE_SERVER (or ship's $SHIP_SERVER), or the one from `homebase server add`.
+// d is nil outside of a project and in one without [deploy].
 func resolveServer(cfg *config.Config, d *config.Deploy) (string, error) {
+	if d == nil {
+		d = &config.Deploy{}
+	}
 	var def string
 	if cfg.Remote != nil {
 		def = cfg.Remote.Host
@@ -829,7 +833,7 @@ func serverStatus() error {
 	if err != nil {
 		return err
 	}
-	host, err := resolveServer(cfg, &config.Deploy{})
+	host, err := resolveServer(cfg, nil)
 	if err != nil {
 		return err
 	}
