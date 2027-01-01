@@ -40,7 +40,7 @@ func renderCaddySite(s site) []byte {
 		return "\t\t" + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n\t\t") + "\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# managed by homebase: domain %s, split by path (do not edit, rewritten on every deploy)\n%s {\n", s.names[0], strings.Join(s.names, ", "))
+	fmt.Fprintf(&b, "# managed by homebase: domain %s, %s (do not edit, rewritten on every deploy)\n%s {\n", s.names[0], s.about(), strings.Join(s.names, ", "))
 	b.WriteString("\troute {\n") // keeps the order below; Caddy would sort handles its own way
 	for i, r := range s.routes {
 		if r.paths == nil {
@@ -67,6 +67,9 @@ const streamCloseDelay = "24h"
 
 // caddyRoute are the directives that lead to an app.
 func caddyRoute(r siteRoute) string {
+	if r.to != "" {
+		return "\tredir https://" + r.to + "{uri} permanent\n"
+	}
 	auth, options := "", ""
 	if caddyAtLeast(2, 7) { // stream_close_delay is new in Caddy 2.7
 		options = "\t\tstream_close_delay " + streamCloseDelay + "\n"

@@ -82,7 +82,7 @@ func runRename(to, domain string, noAlias bool) error {
 		case !res.Private:
 			u.KV("URL", "https://"+res.Domain+u.p.dim(" (no release running)"))
 		}
-		aliasLines(u, res.URL, res.Aliases)
+		aliasLines(u, res.URL, res.Aliases, res.Redirects)
 		for _, v := range res.Volumes {
 			if strings.HasPrefix(v, "ship-"+res.App+"-") {
 				u.KV("Volume", v)
@@ -150,7 +150,7 @@ func renameInProject(cfg *config.Config, proj *config.Project, dir, from string,
 	if d.Domain != "" {
 		d.Domain = res.Domain
 	}
-	d.Aliases = slices.Clone(res.Aliases)
+	d.SetAliases(res.Aliases, res.Redirects)
 	if err := proj.Save(dir); err != nil {
 		return "", "", errf(CodeConfig, "", "write %s: %v", config.ProjectFile, err)
 	}
@@ -204,27 +204,33 @@ func aliasCmd() *cobra.Command {
 certificate (or the server's wildcard one if it covers it). It is not a redirect, so
 WebSocket and API clients work on it. ` + "`homebase rename`" + ` keeps the old domain as one.
 
+With --redirect the domain leads visitors to the same page on the app's own domain
+instead. That is for browsers: many WebSocket and API clients don't follow redirects.
+
   homebase alias                  list
   homebase alias add DOMAIN...    add (its DNS must point at the server)
+  homebase alias add --redirect DOMAIN...    add as a redirect, or make an alias one
   homebase alias rm DOMAIN...     remove
 
 Changes apply right away with a proxy reload (the app is not restarted) and are written
-to aliases under [deploy] in homebase.toml. Deploys add the aliases listed there but never
-remove one: only ` + "`homebase alias rm`" + ` does, so clients on it never break by accident.`,
+to aliases or redirects under [deploy] in homebase.toml. Deploys add what is listed there but
+never remove one: only ` + "`homebase alias rm`" + ` does, so clients on it never break by accident.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("list", nil) },
+		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("list", nil, false) },
 	}
+	var redirect bool
 	ls := &cobra.Command{Use: "ls", Aliases: []string{"list"}, Short: "List the aliases", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("list", nil) }}
+		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("list", nil, false) }}
 	add := &cobra.Command{Use: "add DOMAIN...", Short: "Serve the app on more domains", Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("add", args) }}
+		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("add", args, redirect) }}
+	add.Flags().BoolVar(&redirect, "redirect", false, "lead visitors to the app's own domain instead of serving the app")
 	rm := &cobra.Command{Use: "rm DOMAIN...", Aliases: []string{"remove"}, Short: "Stop serving the app on these domains", Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("rm", args) }}
+		RunE: func(cmd *cobra.Command, args []string) error { return runAlias("rm", args, false) }}
 	c.AddCommand(ls, add, rm)
 	return c
 }
 
-func runAlias(op string, domains []string) error {
+func runAlias(op string, domains []string, redirect bool) error {
 	cfg, proj, dir, err := currentProject()
 	if err != nil {
 		return err
@@ -237,17 +243,22 @@ func runAlias(op string, domains []string) error {
 		App         string   `json:"app"`
 		URL         string   `json:"url"`
 		Domain      string   `json:"domain"`
-		Aliases     []string `json:"aliases"`
+		Aliases     []string `json:"aliases"` // with the redirects
+		Redirects   []string `json:"redirects"`
 		Changed     []string `json:"changed"`
 		Warnings    []string `json:"warnings,omitempty"`
 		ProjectFile string   `json:"project_file,omitempty"`
 	}
-	if err := r.Agent(nil, &res, append([]string{"alias", op, "--app", app}, domains...)...); err != nil {
+	args := []string{"alias", op, "--app", app}
+	if redirect {
+		args = append(args, "--redirect")
+	}
+	if err := r.Agent(nil, &res, append(args, domains...)...); err != nil {
 		return err
 	}
 	if op != "list" && proj != nil && proj.Deploy != nil && projectApp(cfg, dir, proj) == app &&
-		!slices.Equal(proj.Deploy.Aliases, res.Aliases) {
-		proj.Deploy.Aliases = slices.Clone(res.Aliases)
+		!sameNames(append(slices.Clone(proj.Deploy.Aliases), proj.Deploy.Redirects...), proj.Deploy.Redirects, res.Aliases, res.Redirects) {
+		proj.Deploy.SetAliases(res.Aliases, res.Redirects)
 		if err := proj.Save(dir); err != nil {
 			return errf(CodeConfig, "", "write %s: %v", config.ProjectFile, err)
 		}
@@ -255,6 +266,8 @@ func runAlias(op string, domains []string) error {
 	}
 	emit(res, func(u *UI) {
 		switch {
+		case redirect && len(res.Changed) > 0:
+			u.OK("%s now leads to %s", joinURLs(res.URL, res.Changed), cmp.Or(res.URL, "https://"+res.Domain))
 		case op == "add" && len(res.Changed) > 0:
 			u.OK("%s is now also served on %s", res.App, joinURLs(res.URL, res.Changed))
 		case op == "rm" && len(res.Changed) > 0:
@@ -263,7 +276,7 @@ func runAlias(op string, domains []string) error {
 			u.Head("ALIASES  " + u.p.dim(res.App+" on "+r.Target))
 		}
 		u.KV("URL", cmp.Or(res.URL, "https://"+res.Domain))
-		aliasLines(u, res.URL, res.Aliases)
+		aliasLines(u, res.URL, res.Aliases, res.Redirects)
 		if len(res.Aliases) == 0 {
 			u.Line("    " + u.p.dim("no aliases"))
 		}
@@ -273,6 +286,14 @@ func runAlias(op string, domains []string) error {
 		warnLines(u, res.Warnings)
 	})
 	return nil
+}
+
+// sameNames compares aliases and redirects, in any order.
+func sameNames(aliases, redirects, aliases2, redirects2 []string) bool {
+	same := func(a, b []string) bool {
+		return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+	}
+	return same(aliases, aliases2) && same(redirects, redirects2)
 }
 
 func joinURLs(url string, domains []string) string {

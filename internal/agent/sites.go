@@ -18,7 +18,9 @@ import (
 // other paths. Such a domain is a site of its own, in a file named after the
 // domain, since neither proxy lets two files define the same host. It exists as
 // soon as one app on the domain has paths, whether or not the others are
-// deployed, so no app's route depends on another app being there.
+// deployed, so no app's route depends on another app being there. An alias that
+// redirects is such a site, too: only the routes of the app that wants it
+// redirect there, those of other apps on that domain serve them.
 
 // sharedPrefix starts the file names of shared domains. App names cannot
 // contain "_".
@@ -38,6 +40,20 @@ type siteRoute struct {
 	app   *proto.App
 	paths []string
 	port  int
+	to    string // the domain it redirects to, "" when it serves the app
+}
+
+// redirect tells whether the site only leads elsewhere.
+func (s site) redirect() bool {
+	return !slices.ContainsFunc(s.routes, func(r siteRoute) bool { return r.to == "" })
+}
+
+// about says in the config file what a shared site is.
+func (s site) about() string {
+	if s.redirect() {
+		return "a redirect"
+	}
+	return "split by path"
 }
 
 func (s site) has(app string) bool {
@@ -68,7 +84,7 @@ func planSites(apps []*proto.App) ([]site, error) {
 			on[d] = append(on[d], a)
 		}
 	}
-	shared := func(d string) bool { return len(on[d]) > 1 || len(on[d][0].Paths) > 0 }
+	shared := func(d string) bool { return len(on[d]) > 1 || len(on[d][0].Paths) > 0 || redirects(on[d][0], d) }
 
 	var sites []site
 	for _, a := range apps {
@@ -126,15 +142,22 @@ func sharedSite(d string, apps []*proto.App) (site, error) {
 		return cmp.Or(cmp.Compare(a.app.Name, b.app.Name), cmp.Compare(a.path, b.path))
 	})
 	s := site{file: sharedPrefix + d, names: []string{d}, shared: true}
+	add := func(a *proto.App, paths []string) {
+		r := siteRoute{app: a, paths: paths, port: a.Current.HostPort}
+		if redirects(a, d) {
+			r.to = a.Domain
+		}
+		s.routes = append(s.routes, r)
+	}
 	for _, c := range claims {
 		if n := len(s.routes); n > 0 && s.routes[n-1].app == c.app {
 			s.routes[n-1].paths = append(s.routes[n-1].paths, c.path)
 			continue
 		}
-		s.routes = append(s.routes, siteRoute{app: c.app, paths: []string{c.path}, port: c.app.Current.HostPort})
+		add(c.app, []string{c.path})
 	}
 	if rest != nil {
-		s.routes = append(s.routes, siteRoute{app: rest, port: rest.Current.HostPort})
+		add(rest, nil)
 	}
 	return s, nil
 }

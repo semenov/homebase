@@ -25,7 +25,7 @@ func prodRelease(verb string, timeout time.Duration, agentArgs ...string) error 
 	emit(res, func(u *UI) {
 		u.OK("%s %s on prod", res.App, verb)
 		u.KV("URL", res.URL+privateNote(u, res.Private))
-		aliasLines(u, res.URL, res.Aliases)
+		aliasLines(u, res.URL, res.Aliases, res.Redirects)
 		pathLines(u, res.Paths, res.SharedWith)
 		portLine(u, res.Ports)
 		passwordLine(u, res.Password)

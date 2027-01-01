@@ -13,8 +13,9 @@ import (
 )
 
 // An app is served on its domain plus any number of aliases: more names in
-// the same proxy site, so they reach the same container. They are not
-// redirects: WebSocket and API clients don't follow those.
+// the same proxy site, so they reach the same container: WebSocket and API
+// clients don't follow redirects. Only the aliases in Redirects are redirects
+// to the domain, for browsers.
 
 var domainRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -88,6 +89,29 @@ func addAliases(a *proto.App, domains []string) ([]string, error) {
 	return added, nil
 }
 
+// redirects tells whether d is an alias of a that leads to its domain.
+func redirects(a *proto.App, d string) bool {
+	return !a.Private && slices.Contains(a.Redirects, d) && slices.Contains(a.Aliases, d)
+}
+
+// setRedirects makes those of the domains that are aliases of a lead to its
+// domain, or serve the app. It returns the ones that changed.
+func setRedirects(a *proto.App, domains []string, on bool) []string {
+	var changed []string
+	for _, d := range domains {
+		d = normDomain(d)
+		if !slices.Contains(a.Aliases, d) || redirects(a, d) == on {
+			continue
+		}
+		a.Redirects = slices.DeleteFunc(slices.Clone(a.Redirects), func(r string) bool { return r == d })
+		if on {
+			a.Redirects = append(a.Redirects, d)
+		}
+		changed = append(changed, d)
+	}
+	return changed
+}
+
 // volumePrefix is the name the app's docker volumes are under.
 func volumePrefix(a *proto.App) string {
 	if a.VolumePrefix != "" {
@@ -114,7 +138,7 @@ func renamedError(name, owner string) error {
 		"app %q was renamed to %q, which still keeps its data under the old name", name, owner)
 }
 
-// alias: shipd alias list|add|rm --app X [DOMAIN]...
+// alias: shipd alias list|add|rm --app X [--redirect] [DOMAIN]...
 func cmdAlias(args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, proto.Errf(proto.CodeUsage, "", "usage: alias list|add|rm --app NAME [DOMAIN]...")
@@ -122,6 +146,7 @@ func cmdAlias(args []string) (any, error) {
 	op := args[0]
 	fs := newFlags("alias " + op)
 	name := fs.String("app", "", "")
+	redirect := fs.Bool("redirect", false, "add: the domains lead to the app's domain instead of serving it")
 	if err := parse(fs, args[1:]); err != nil {
 		return nil, err
 	}
@@ -143,8 +168,16 @@ func cmdAlias(args []string) (any, error) {
 		defer unlock()
 		switch op {
 		case "add":
+			if *redirect && a.Private {
+				return nil, privateRedirect()
+			}
 			if changed, err = addAliases(a, fs.Args()); err != nil {
 				return nil, err
+			}
+			for _, d := range setRedirects(a, fs.Args(), *redirect) {
+				if !slices.Contains(changed, d) {
+					changed = append(changed, d)
+				}
 			}
 			if err := checkDomainsFree(a); err != nil {
 				return nil, err
@@ -174,7 +207,11 @@ func cmdAlias(args []string) (any, error) {
 			warnings = append(warnings, w...)
 		}
 	}
-	return map[string]any{"app": a.Name, "url": a.URL, "domain": a.Domain, "aliases": orEmpty(a.Aliases), "changed": orEmpty(changed), "warnings": warnings}, nil
+	return map[string]any{"app": a.Name, "url": a.URL, "domain": a.Domain, "aliases": orEmpty(a.Aliases), "redirects": orEmpty(a.Redirects), "changed": orEmpty(changed), "warnings": warnings}, nil
+}
+
+func privateRedirect() error {
+	return proto.Errf(proto.CodeConfig, "remove the redirects, or public = false", "a private app has no domain to redirect to")
 }
 
 // saveNames makes a running app answer at its new names, and saves it.
@@ -264,7 +301,7 @@ func cmdRename(args []string) (any, error) {
 
 	n := *a
 	n.Name = *to
-	n.Aliases = slices.Clone(a.Aliases)
+	n.Aliases, n.Redirects = slices.Clone(a.Aliases), slices.Clone(a.Redirects)
 	n.VolumePrefix = volumePrefix(a)
 	if n.VolumePrefix == n.Name { // renamed back
 		n.VolumePrefix = ""
@@ -425,7 +462,7 @@ func cmdRename(args []string) (any, error) {
 		unpublish(a.Name)
 	}
 
-	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Private: n.Private, Domain: n.Domain, Aliases: n.Aliases, URL: n.URL, TLS: n.TLS, Volumes: volumeNames(&n), Warnings: warnings}
+	res := &proto.RenameResult{App: n.Name, RenamedFrom: a.Name, Private: n.Private, Domain: n.Domain, Aliases: n.Aliases, Redirects: n.Redirects, URL: n.URL, TLS: n.TLS, Volumes: volumeNames(&n), Warnings: warnings}
 	if db, _ := loadDB(n.Name); db != nil {
 		res.Database = db.Name
 	}

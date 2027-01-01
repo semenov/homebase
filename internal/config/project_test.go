@@ -188,3 +188,12 @@ func TestPassword(t *testing.T) {
 		t.Errorf("a password in the file: %v", err)
 	}
 }
+
+func TestSetAliases(t *testing.T) {
+	d := Deploy{Aliases: []string{"gone.com"}}
+	all := []string{"a.com", "b.com"}
+	d.SetAliases(all, []string{"b.com"})
+	if !reflect.DeepEqual(d.Aliases, []string{"a.com"}) || !reflect.DeepEqual(d.Redirects, []string{"b.com"}) || all[1] != "b.com" {
+		t.Errorf("%+v, %v", d, all)
+	}
+}

@@ -285,7 +285,7 @@ command fails rather than leave the app out: keep the last list then, and report
 - from: `anywhere`, or `server` when the address works only on the server itself: private apps, health
   ports that aren't in `ports`, and apps with `paths` that don't include the health path. A site with a
   password has such a check besides those of its domains, where the proxy answers 401 even if the app is down
-- alias: true when the address is on one of the app's aliases
+- alias: true when the address is on one of the app's aliases; one that redirects answers 301
 - ok_below: for http, every status below it (500) is fine, as in a deploy; don't follow redirects
 - any_certificate: true for `tls`: the app brings its own, so don't verify it
 
@@ -358,8 +358,22 @@ the server (a *.domain record covers <anything>.domain).
     homebase alias add api.example.com
     homebase alias rm api.example.com
 
+An alias can lead visitors to the app's own domain instead, to the same path there (status 301):
+
+    homebase alias add --redirect www.example.com old.example.com
+
+- In homebase.toml these are under `redirects`, not `aliases`. Only for domains that people open in a
+  browser: many WebSocket and API clients don't follow redirects, so an address that apps connect to must
+  stay a plain alias. Ask the user if you don't know who uses a domain.
+- `alias add --redirect` makes a present alias a redirect, `alias add` the other way round. But browsers
+  remember a redirect, some for long, so don't switch to try it out.
+- Two apps on one domain (below) each decide for their own paths: the website can redirect from the old
+  domain, while the server beside it goes on answering its `paths` there.
+- The old domain still needs its DNS record and gets its certificate as before. In JSON, `aliases` has
+  all of these domains and `redirects` those that redirect.
+
 `alias add`/`rm` apply at once with a proxy reload (the app is not restarted) and update
-`aliases` under [deploy] in homebase.toml. Deploys add the aliases listed there but never
+`aliases` and `redirects` under [deploy] in homebase.toml. Deploys add what is listed there but never
 remove one: removing a line from the file does nothing on the server, only `alias rm` does,
 so clients on an alias don't break by accident. A domain belongs to one app at a time, unless
 its apps split it by path (below).
@@ -451,6 +465,7 @@ see it, close it with a password (above).
     server = "root@1.2.3.4"
     domain = "my-app.example.com"         # custom domain
     aliases = ["old-name.example.com"]    # more domains for the same app (homebase alias)
+    redirects = ["www.my-app.example.com"] # domains that lead to `domain` instead
     paths = ["/v1/*", "/healthz"]         # only these; another app on the domain has the rest
     port = 3000                           # container port
     health = "/healthz"                   # or "tcp:8443", "tls:8443"
@@ -642,6 +657,6 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
 
 On the server: /usr/local/bin/shipd (homebase's helper, installed and updated
 automatically, never by an older homebase), state in /var/lib/ship, one Caddy file per app in /etc/caddy/ship/
-(_path-<domain>.caddy for a domain split by path),
+(_path-<domain>.caddy for a domain split by path, or a redirect),
 containers ship-<app>-<release> on 127.0.0.1:20000-29999, volumes ship-<app>-* (a renamed
 app keeps the ones of its old name).

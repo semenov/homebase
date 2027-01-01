@@ -281,6 +281,7 @@ asks for the same order without `ports`, for an app whose files only one process
 
 ```sh
 homebase alias add api.example.com      # serve the app on another domain too
+homebase alias add --redirect www.example.com    # lead visitors to the app's own domain instead
 homebase alias rm api.example.com
 homebase rename new-name                # new-name.example.com; the old domain stays an alias
 ```
@@ -289,6 +290,12 @@ An alias is another name in the app's proxy site, with its own certificate (or t
 reaching the same container. It is not a redirect, so WebSocket and API clients keep working on
 it. Aliases are listed under `aliases` in `[deploy]`; deploys add them, but only
 `homebase alias rm` removes one, so clients never lose a domain by accident.
+
+With `--redirect`, the other domain sends browsers to the same page on the app's own domain. In
+homebase.toml such domains are under `redirects`. Use it for a website that moved, not for an address
+that apps connect to: many of them don't follow redirects, and browsers remember one for long. When
+[two apps share a domain](#two-apps-on-one-domain), the website can redirect from the old one while
+the server beside it keeps answering there.
 
 `homebase rename` keeps everything: volumes, env, the database, release history and rollback,
 and the running container, which is renamed in place rather than restarted, so open connections
@@ -418,6 +425,7 @@ API_URL = "http://api.localhost"   # dev server environment; committed, so no se
 server = "root@203.0.113.10"
 domain = "app.example.com"         # a custom domain instead of my-app.example.com
 aliases = ["old.example.com"]      # more domains for the same app (`homebase alias`)
+redirects = ["www.example.com"]    # domains that lead to `domain` instead
 paths = ["/v1/*", "/healthz"]      # answer only these; another app on the domain has the rest
 port = 3000                        # the port the app listens on in the container
 health = "/healthz"                # must answer before traffic switches (default /); or "tcp:8443", "tls:8443"
@@ -518,7 +526,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase releases` | The app's last releases: when, by whom, from which commit |
 | `homebase rollback [ID]` | Back to the previous release, or to one of the last five versions |
 | `homebase rename NEW [--no-alias] [--domain D]` | Rename the app, keeping its data, releases and running container; the old domain stays an alias |
-| `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container (not redirects) |
+| `homebase alias [add\|rm DOMAIN]` | The app's other domains, served by the same container, or with `add --redirect` leading to its own domain |
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
 | `homebase volume ls\|push\|pull` | Files in the app's volumes; `push` works before the first deploy and resumes |
 | `homebase backup [ls\|restore\|test\|key\|off]` | Back up now and copy it to this Mac; list, restore and test backups |
@@ -565,7 +573,7 @@ homebase deploy ── docker build (linux/amd64|arm64)
 |---|---|
 | `/usr/local/bin/shipd` | homebase's helper, installed and updated by homebase; an older homebase never replaces a newer one |
 | `/var/lib/ship/` | app state, env vars (mode 0600), database dumps, and in `backup/` the encrypted backups and their key |
-| `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile`; a domain split by path has its own file, `_path-<domain>.caddy` |
+| `/etc/caddy/ship/<app>.caddy` | one route per app, imported from `/etc/caddy/Caddyfile`; a domain split by path, or a redirect, has its own file, `_path-<domain>.caddy` |
 | Docker | containers `ship-<app>-<release>`, images `ship/<app>` (the last five versions), volumes `ship-<app>-*` (a renamed app keeps its old ones), `ship-postgres` |
 
 The logs of earlier releases are in `/var/lib/ship/apps/<app>/releases/`.

@@ -166,7 +166,7 @@ func helpText() string {
 		cmdDoc{"releases", "who deployed what and when; the last five versions"},
 		cmdDoc{"rollback [ID]", "back to the previous release, or to one of those"},
 		cmdDoc{"rename NEW", "rename the app, keeping its data and old domain"},
-		cmdDoc{"alias", "its other domains: add, rm (not redirects)"},
+		cmdDoc{"alias", "its other domains: add (--redirect), rm"},
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},
 		cmdDoc{"volume", "files in its volumes: push (before the first deploy too), ls, pull"},
 		cmdDoc{"job", "its scheduled jobs: results, run, logs, stop"},
@@ -269,6 +269,9 @@ func docsCmd() *cobra.Command {
 			if len(d.Aliases) > 0 {
 				line("aliases", "%s (served too; `homebase alias rm` removes one)", strings.Join(d.Aliases, ", "))
 			}
+			if len(d.Redirects) > 0 {
+				line("redirects", "%s (lead to the app's domain)", strings.Join(d.Redirects, ", "))
+			}
 			if len(d.Paths) > 0 {
 				line("paths", "%s (other apps can serve the rest of the domain)", strings.Join(d.Paths, ", "))
 			}
@@ -314,24 +317,25 @@ type folder struct {
 
 // deployPlan is what `homebase deploy` would do here. It never touches the network.
 type deployPlan struct {
-	App      string       `json:"app"`
-	Server   string       `json:"server,omitempty"`
-	Deployed bool         `json:"configured"` // homebase.toml has a [deploy] table
-	Stack    string       `json:"stack,omitempty"`
-	Via      string       `json:"via,omitempty"` // generated Dockerfile, or the project's
-	Port     int          `json:"port,omitempty"`
-	Context  *ContextInfo `json:"image,omitempty"`
-	Problem  string       `json:"problem,omitempty"`
-	Domain   string       `json:"domain,omitempty"`
-	Aliases  []string     `json:"aliases,omitempty"`
-	Paths    []string     `json:"paths,omitempty"`
-	Password bool         `json:"password,omitempty"`
-	Volumes  []string     `json:"volumes,omitempty"`
-	Release  string       `json:"release,omitempty"`
-	Public   *bool        `json:"public,omitempty"`
-	Jobs     []proto.Job  `json:"jobs,omitempty"`
-	Backup   *[]string    `json:"backup,omitempty"`
-	Next     string       `json:"next"`
+	App       string       `json:"app"`
+	Server    string       `json:"server,omitempty"`
+	Deployed  bool         `json:"configured"` // homebase.toml has a [deploy] table
+	Stack     string       `json:"stack,omitempty"`
+	Via       string       `json:"via,omitempty"` // generated Dockerfile, or the project's
+	Port      int          `json:"port,omitempty"`
+	Context   *ContextInfo `json:"image,omitempty"`
+	Problem   string       `json:"problem,omitempty"`
+	Domain    string       `json:"domain,omitempty"`
+	Aliases   []string     `json:"aliases,omitempty"`
+	Paths     []string     `json:"paths,omitempty"`
+	Redirects []string     `json:"redirects,omitempty"`
+	Password  bool         `json:"password,omitempty"`
+	Volumes   []string     `json:"volumes,omitempty"`
+	Release   string       `json:"release,omitempty"`
+	Public    *bool        `json:"public,omitempty"`
+	Jobs      []proto.Job  `json:"jobs,omitempty"`
+	Backup    *[]string    `json:"backup,omitempty"`
+	Next      string       `json:"next"`
 }
 
 func folderPlan(cfg *config.Config) folder {
@@ -367,7 +371,7 @@ func planDeploy(cfg *config.Config, dir string) deployPlan {
 	p.Deployed = proj != nil && proj.Deploy != nil
 	p.App, _ = appName(cfg, dir, proj)
 	p.Server, _ = resolveServer(cfg, d)
-	p.Paths, p.Password = d.Paths, bool(d.Password)
+	p.Paths, p.Redirects, p.Password = d.Paths, d.Redirects, bool(d.Password)
 	p.Public, p.Jobs, p.Backup = d.Public, d.Jobs, d.Backup
 	p.Domain, p.Aliases, p.Volumes, p.Release = d.Domain, d.Aliases, d.Volumes, d.Release
 	plan, err := detect.Build(dir, d.Dockerfile, d.Start)

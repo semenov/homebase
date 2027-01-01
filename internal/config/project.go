@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -41,11 +42,12 @@ type Deploy struct {
 	Name       string   `toml:"name,omitempty"`   // app name on the server, if not the project's name
 	Server     string   `toml:"server,omitempty"` // ssh target, user@host
 	Domain     string   `toml:"domain,omitempty"`
-	Aliases    []string `toml:"aliases,omitempty"` // more domains served by the same app; `homebase alias rm` removes one
-	Paths      []string `toml:"paths,omitempty"`   // the only paths it answers on its domains; other apps can have the rest
-	Port       int      `toml:"port,omitzero"`     // port the app listens on in the container
-	Health     string   `toml:"health,omitempty"`  // must answer non-5xx before traffic switches; or "tcp:PORT", "tls:PORT"
-	Start      string   `toml:"start,omitempty"`   // start command when there is no Dockerfile
+	Aliases    []string `toml:"aliases,omitempty"`   // more domains served by the same app; `homebase alias rm` removes one
+	Redirects  []string `toml:"redirects,omitempty"` // domains that lead to the app's own instead
+	Paths      []string `toml:"paths,omitempty"`     // the only paths it answers on its domains; other apps can have the rest
+	Port       int      `toml:"port,omitzero"`       // port the app listens on in the container
+	Health     string   `toml:"health,omitempty"`    // must answer non-5xx before traffic switches; or "tcp:PORT", "tls:PORT"
+	Start      string   `toml:"start,omitempty"`     // start command when there is no Dockerfile
 	Dockerfile string   `toml:"dockerfile,omitempty"`
 	Build      string   `toml:"build,omitempty"`   // "local" (default) or "remote"
 	Volumes    []string `toml:"volumes,omitempty"` // container paths that persist across deploys
@@ -80,6 +82,12 @@ func (p *Password) UnmarshalTOML(v any) error {
 	}
 	*p = Password(on)
 	return nil
+}
+
+// SetAliases takes over an app's aliases and redirects, which are among them.
+func (d *Deploy) SetAliases(aliases, redirects []string) {
+	d.Redirects = slices.Clone(redirects)
+	d.Aliases = slices.DeleteFunc(slices.Clone(aliases), func(a string) bool { return slices.Contains(redirects, a) })
 }
 
 // empty tells whether nothing is set, so that the table can be left out. An

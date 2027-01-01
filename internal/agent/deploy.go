@@ -29,7 +29,7 @@ type settings struct {
 	domain, health, memory, public, stopFirst string
 	password                                  string
 	paths, ports, jobs, backup                string
-	volumes, aliases                          stringList
+	volumes, aliases, redirects               stringList
 }
 
 func cmdDeploy(args []string) (any, error) {
@@ -55,6 +55,7 @@ func cmdDeploy(args []string) (any, error) {
 	fs.StringVar(&s.jobs, "jobs", "", "scheduled jobs; they replace the app's jobs")
 	fs.StringVar(&s.backup, "backup", "", "paths in volumes to back up; null: not decided")
 	fs.Var(&s.volumes, "volume", "container path backed by a persistent volume (repeatable)")
+	fs.Var(&s.redirects, "redirect", "an alias that leads to the app's domain instead of serving it (repeatable)")
 	fs.Var(&s.aliases, "alias", "another domain for the app (repeatable); aliases are only added here, `alias rm` removes them")
 	if err := parse(fs, args); err != nil {
 		return nil, err
@@ -242,6 +243,14 @@ func (s *settings) applyNames(cfg *serverConfig, a *proto.App) (err error) {
 	if _, err := addAliases(a, s.aliases); err != nil {
 		return err
 	}
+	setRedirects(a, s.aliases, false)
+	if a.Private && len(s.redirects) > 0 {
+		return privateRedirect()
+	}
+	if _, err := addAliases(a, s.redirects); err != nil {
+		return err
+	}
+	setRedirects(a, s.redirects, true)
 	return checkDomainsFree(a)
 }
 
@@ -446,7 +455,7 @@ func release(cfg *serverConfig, a *proto.App, rel proto.Release, timeout time.Du
 	}
 	pruneReleases(a)
 	apps, _ := listApps()
-	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), Password: a.PasswordHash != "", TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Redirects: a.Redirects, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), Password: a.PasswordHash != "", TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its

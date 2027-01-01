@@ -153,7 +153,7 @@ func prodHeadline(u *UI, st *proto.AppStatus) {
 // prodLines prints the deployed app's details.
 func prodLines(u *UI, st *proto.AppStatus, server string) {
 	u.KV("URL", st.URL+privateNote(u, st.Private))
-	aliasLines(u, st.URL, st.Aliases)
+	aliasLines(u, st.URL, st.Aliases, st.Redirects)
 	pathLines(u, st.Paths, st.SharedWith)
 	portLine(u, st.Ports)
 	passwordLine(u, st.Password)
@@ -209,8 +209,12 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 }
 
 // aliasLines shows an app's other domains.
-func aliasLines(u *UI, url string, aliases []string) {
+func aliasLines(u *UI, url string, aliases, redirects []string) {
 	for _, a := range aliases {
+		if slices.Contains(redirects, a) {
+			u.KV("Redirect", aliasURL(url, a)+u.p.dim(" (leads to the app's domain)"))
+			continue
+		}
 		u.KV("Alias", aliasURL(url, a)+u.p.dim(" (same app)"))
 	}
 }
@@ -910,7 +914,11 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		u.Line(fmt.Sprintf("    %s %s%s  %s%s  %s", mark, a.Name, strings.Repeat(" ", nameW-len(a.Name)),
 			u.p.blue(a.URL), strings.Repeat(" ", urlW-len(a.URL)), u.p.dim(strings.TrimPrefix(detail, " · "))))
 		for _, al := range a.Aliases {
-			u.Line(fmt.Sprintf("      %s  %s", strings.Repeat(" ", nameW), u.p.dim("alias "+aliasURL(a.URL, al))))
+			what := "alias "
+			if slices.Contains(a.Redirects, al) {
+				what = "redirect "
+			}
+			u.Line(fmt.Sprintf("      %s  %s", strings.Repeat(" ", nameW), u.p.dim(what+aliasURL(a.URL, al))))
 		}
 	}
 }

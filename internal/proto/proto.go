@@ -137,6 +137,9 @@ type App struct {
 	Name    string   `json:"name"`
 	Domain  string   `json:"domain"`
 	Aliases []string `json:"aliases,omitempty"` // more domains served by the same container
+	// Redirects are those of the Aliases that lead visitors to Domain instead
+	// of serving the app.
+	Redirects []string `json:"redirects,omitempty"`
 	// Paths are the only ones the app answers on its domains ("/pair", "/v1/*");
 	// other apps can have the rest. Empty: all that no other app claims.
 	Paths []string `json:"paths,omitempty"`
@@ -400,6 +403,7 @@ type DeployResult struct {
 	URL        string      `json:"url"`
 	Domain     string      `json:"domain"`
 	Aliases    []string    `json:"aliases,omitempty"`
+	Redirects  []string    `json:"redirects,omitempty"` // those of the aliases that lead to the domain
 	Paths      []string    `json:"paths,omitempty"`
 	Ports      []string    `json:"ports,omitempty"`
 	SharedWith []SharedApp `json:"shared_with,omitempty"`
@@ -416,6 +420,7 @@ type RenameResult struct {
 	Private     bool     `json:"private,omitempty"`
 	Domain      string   `json:"domain"`
 	Aliases     []string `json:"aliases,omitempty"`
+	Redirects   []string `json:"redirects,omitempty"`
 	URL         string   `json:"url,omitempty"`
 	TLS         bool     `json:"tls"`
 	Volumes     []string `json:"volumes,omitempty"`  // docker volumes, which keep their names

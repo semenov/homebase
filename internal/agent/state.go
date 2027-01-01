@@ -89,6 +89,7 @@ func loadOrNew(name string) (a *proto.App, isNew bool, err error) {
 }
 
 func saveApp(a *proto.App) error {
+	a.Redirects = slices.DeleteFunc(slices.Clone(a.Redirects), func(d string) bool { return !redirects(a, d) }) // no longer aliases
 	dir := appDir(a.Name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

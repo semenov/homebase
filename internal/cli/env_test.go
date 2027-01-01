@@ -156,3 +156,20 @@ esac`})
 		t.Errorf("%v", err)
 	}
 }
+
+func TestAliasesOrRedirects(t *testing.T) {
+	no := false
+	for _, bad := range []*config.Deploy{
+		{Aliases: []string{"Old.com"}, Redirects: []string{"old.com"}},
+		{Redirects: []string{"old.com"}, Public: &no},
+		{Password: true, Public: &no},
+	} {
+		var e *Error
+		if err := checkDeploy(bad, ""); !errors.As(err, &e) || e.Code != CodeConfig {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	if err := checkDeploy(&config.Deploy{Aliases: []string{"api.com"}, Redirects: []string{"old.com"}, Password: true}, ""); err != nil {
+		t.Error(err)
+	}
+}

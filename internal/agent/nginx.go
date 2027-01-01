@@ -40,7 +40,9 @@ var siteTmpl = template.Must(template.New("site").Parse(`# managed by ship: {{.W
 {{- range .Locations}}
 
     location {{.Match}} {
-{{- if not .Port}}
+{{- if .Redirect}}
+        return 301 {{.Redirect}}$request_uri;
+{{- else if not .Port}}
         return 404;
 {{- else}}
 {{- if .Password}}
@@ -101,7 +103,9 @@ server {
 type nginxLocation struct {
 	Match string
 	Port  int // 0: not found
-	App   string
+	// Redirect is the address it leads to instead, without the path.
+	Redirect string
+	App      string
 	// Password is the file with the password that visitors need, "" for none.
 	Password string
 }
@@ -113,6 +117,13 @@ var nginxPasswords = "/etc/nginx/homebase-passwords"
 func passwordFile(app string) string { return filepath.Join(nginxPasswords, app) }
 
 func (l *nginxLocation) to(r siteRoute) {
+	if r.to != "" {
+		l.Redirect = "http://" + r.to
+		if certCovers(r.to, []string{r.to}) {
+			l.Redirect = "https://" + r.to
+		}
+		return
+	}
 	l.Port, l.App = r.port, r.app.Name
 	if r.app.PasswordHash != "" {
 		l.Password = passwordFile(r.app.Name)
@@ -148,7 +159,7 @@ func renderSite(cfg *serverConfig, s site, cert string) []byte {
 	full, key := certPaths(cert)
 	what := "app " + s.file
 	if s.shared {
-		what = "domain " + s.names[0] + ", split by path"
+		what = "domain " + s.names[0] + ", " + s.about()
 	}
 	var b bytes.Buffer
 	siteTmpl.Execute(&b, map[string]any{

@@ -64,6 +64,8 @@ Rules:
 - `homebase destroy --yes` removes the deployed app but keeps its data; add `--data` only when
   the user explicitly asks to delete it.
 - Renaming a deployed app: `homebase rename NEW --json` (keeps data; the old domain stays an
-  alias). Never just change `name` in homebase.toml: that deploys a new, empty app.
+  alias). `homebase alias add --redirect OLD` makes an old domain lead to the main one; only for
+  domains opened in browsers, apps may not follow redirects. Never just change `name` in
+  homebase.toml: that deploys a new, empty app.
 
 Run `homebase docs` for the full reference (detection, homebase.toml, error codes).

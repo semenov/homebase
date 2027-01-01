@@ -131,6 +131,9 @@ func runDeploy(arg string, o deployOpts) error {
 	for _, v := range d.Aliases {
 		args = append(args, "--alias", v)
 	}
+	for _, v := range d.Redirects {
+		args = append(args, "--redirect", v)
+	}
 	// like the memory limit: no paths means the whole domain
 	paths, _ := json.Marshal(append([]string{}, d.Paths...))
 	args = append(args, "--paths", string(paths))
@@ -232,9 +235,14 @@ func runDeploy(arg string, o deployOpts) error {
 	res.Warnings = append(ctxInfo.Warnings, res.Warnings...)
 	// aliases are only removed explicitly: clients on them would break
 	for _, a := range res.Aliases {
-		if !slices.Contains(d.Aliases, a) {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("%s is still an alias on the server but not in %s; keep it there with `homebase alias add %s`, or remove it with `homebase alias rm %s`", a, config.ProjectFile, a, a))
+		if slices.Contains(d.Aliases, a) || slices.Contains(d.Redirects, a) {
+			continue
 		}
+		what, add := "an alias", "add "
+		if slices.Contains(res.Redirects, a) {
+			what, add = "a redirect", "add --redirect "
+		}
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%s is still %s on the server but not in %s; keep it there with `homebase alias %s%s`, or remove it with `homebase alias rm %s`", a, what, config.ProjectFile, add, a, a))
 	}
 	out := struct {
 		proto.DeployResult
@@ -243,7 +251,7 @@ func runDeploy(arg string, o deployOpts) error {
 	emit(out, func(u *UI) {
 		u.OK("%s is live", res.App)
 		u.KV("URL", res.URL+privateNote(u, res.Private))
-		aliasLines(u, res.URL, res.Aliases)
+		aliasLines(u, res.URL, res.Aliases, res.Redirects)
 		pathLines(u, res.Paths, res.SharedWith)
 		portLine(u, res.Ports)
 		passwordLine(u, res.Password)
@@ -342,6 +350,14 @@ func checkDeploy(d *config.Deploy, domain string) error {
 	}
 	if d.Public != nil && !*d.Public && cmp.Or(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
+	}
+	if d.Public != nil && !*d.Public && len(d.Redirects) > 0 {
+		return errf(CodeConfig, "remove redirects, or public = false", "an app with public = false has no domain to redirect to")
+	}
+	for _, r := range d.Redirects {
+		if slices.ContainsFunc(d.Aliases, func(a string) bool { return strings.EqualFold(a, r) }) {
+			return errf(CodeConfig, "keep it in aliases to serve the app there, or in redirects to lead to the app's domain", "%s is in both aliases and redirects under [deploy]", r)
+		}
 	}
 	if d.Public != nil && !*d.Public && bool(d.Password) {
 		return errf(CodeConfig, "remove password, or public = false", "an app with public = false has no site to close with a password")

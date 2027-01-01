@@ -62,7 +62,7 @@ func planChecks(cfg *serverConfig, apps []*proto.App) ([]proto.Check, error) {
 			if r := sites[i].route(a.HealthPath); r == nil || r.app != a {
 				continue
 			}
-			found = true
+			found = found || !redirects(a, d) // a redirect answers even when the app is down
 			c.From, c.Alias = proto.FromAnywhere, d != a.Domain
 			c.Target = siteScheme(cfg, sites[i], d) + "://" + d + a.HealthPath
 			out = append(out, c)
