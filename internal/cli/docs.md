@@ -228,6 +228,24 @@ A new server: `homebase server add`, then `homebase backup restore APP --from ro
 takes the backup from this Mac's copies and brings back files, database and env; `homebase deploy`
 in the project folder starts the app.
 
+A third copy, on another machine, for when the server and the Mac are both lost:
+
+    homebase backup offsite on USER@HOST[:FOLDER] [--limit-mbit N]    start, and copy all there now
+    homebase backup offsite         where it is, how many backups, the newest, free space
+    homebase backup offsite off     stop; what is there stays
+    homebase backup offsite fetch USER@HOST[:FOLDER] -s root@SERVER   bring SERVER's copies back
+
+- It is off unless turned on, and for all apps of the server. The machine is the user's choice: ask.
+- The Mac sends it from its own copies, after each copy from the server, so the server can't reach
+  it. Needed there: SSH without a password prompt (a name from ~/.ssh/config works), SFTP, space. An
+  account that may only use SFTP is enough. 1 GB is left free there.
+- FOLDER is homebase-backups/<server> in the home folder unless given. It is a restic repository
+  with the same key, and keeps backups as long as the other two do. Part of it is read and checked weekly.
+- The first copy may take hours on a slow line; if it is cut off, it goes on at night or when `on` runs again.
+- Both gone: on a new Mac, `offsite fetch` asks for the key (or reads it from standard input), then
+  `homebase backup restore APP -s root@new-server --from root@SERVER --yes`. Without the key the copy
+  is useless, so the user must have it in a password manager.
+
 `test` unpacks a backup into a temporary volume, runs SQLite's integrity check, loads the Postgres
 dump into a temporary database, and removes both. The server does this weekly for every app.
 
@@ -450,6 +468,7 @@ On your server:
     homebase volume ls|push|pull    files in the app's volumes (see above)
     homebase job [run|logs|stop N]  scheduled jobs (see above)
     homebase backup [ls|restore|test|key|off]   backups (see above)
+    homebase backup offsite [on|off|fetch]      a third copy on another machine
     homebase checks                 what a monitoring system should watch (see above)
     homebase destroy --yes          remove the app; KEEPS volumes, database, env
     homebase destroy --data --yes   also delete them (a final database backup is kept)
@@ -499,8 +518,8 @@ rename), resources (cpu_percent, mem_bytes, mem_limit_bytes, volume_bytes, datab
 `mem_bytes` is what the container's processes hold, close to their RSS: cgroup memory use
 without file cache, keeping shared memory. Memory limits and OOM counts are unchanged.
 Also private, and jobs: name, schedule, timezone, command, running, next, last (id, state, trigger,
-started, finished, exit_code, error), and backup: last, bytes, error, copied, copied_to, tested,
-warnings. `backup ls`: snapshots, newest first (id, app, kind, time, bytes, on_server,
+started, finished, exit_code, error), and backup: last, bytes, error, copied, copied_to, offsite,
+offsite_on, tested, warnings. `backup ls`: snapshots, newest first (id, app, kind, time, bytes, on_server,
 on_this_machine). `server --json` lists the same per app, and the server's `postgres`
 (cpu_percent, mem_bytes) when the shared `ship-postgres` container is running.
 `volume ls`: volumes, files (path, size, mtime, dir). `volume push`: dest, written, replaced,

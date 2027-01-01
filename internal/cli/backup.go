@@ -52,6 +52,7 @@ SQLite databases are copied with SQLite's own backup function, so they can be in
   homebase backup test [APP]      unpack one into a temporary volume and check it; the server
                                   does this weekly
   homebase backup key             the key: keep it in a password manager, too
+  homebase backup offsite         a third copy on another machine: on, off, fetch
   homebase backup off             stop copying to this Mac; the copies stay`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return runBackup(all, serverOnly) },
@@ -94,7 +95,7 @@ and env, also from the copies on this machine. Then run ` + "`homebase deploy`" 
 	// what the launch agent runs
 	pull := &cobra.Command{Use: "pull", Short: "Copy new backups to this machine", Args: cobra.NoArgs, Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error { return pullAll() }}
-	c.AddCommand(ls, restore, test, key, off, pull)
+	c.AddCommand(ls, restore, test, key, offsiteCmd(), off, pull)
 	return c
 }
 
@@ -107,6 +108,7 @@ type vault struct {
 	Nightly bool       `json:"nightly"` // copied by the launch agent
 	Copied  *time.Time `json:"copied,omitempty"`
 	Checked *time.Time `json:"checked,omitempty"`
+	Offsite *offsite   `json:"offsite,omitempty"` // a third copy
 
 	path string // of this record; the key is next to it
 }
@@ -193,19 +195,48 @@ func (v *vault) repo() (*restic.Repo, error) {
 	return &restic.Repo{Bin: bin, Path: v.Dir, Password: v.key(), Cache: filepath.Join(cache, "restic")}, nil
 }
 
-func (v *vault) lock() (func(), error) {
+// lock keeps others from changing the copies, here or in the offsite place:
+// what is "" or ".offsite". The two don't wait for each other, as a first copy
+// over a slow line takes hours; restic has locks of its own. v is read again.
+func (v *vault) lock(what string) (func(), error) {
 	if err := os.MkdirAll(vaultsDir(), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(strings.TrimSuffix(v.path, ".json")+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(strings.TrimSuffix(v.path, ".json")+what+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		f.Close()
+		if what != "" {
+			return nil, errf(proto.CodeLocked, "it goes on in the background; see `homebase backup offsite`", "the backups of %s are being copied to the other machine already", v.Server)
+		}
 		return nil, errf(proto.CodeLocked, "it goes on in the background; see `homebase backup ls`", "the backups of %s are being copied already", v.Server)
 	}
+	*v = *openVault(v.Server)
 	return func() { f.Close() }, nil
+}
+
+// update changes v's record, keeping what others have changed in it meanwhile.
+func (v *vault) update(change func(*vault)) error {
+	if err := os.MkdirAll(vaultsDir(), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(strings.TrimSuffix(v.path, ".json")+".record.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	now := openVault(v.Server)
+	change(now)
+	if err := now.save(); err != nil {
+		return err
+	}
+	*v = *now
+	return nil
 }
 
 func backupErr(err error) error {
@@ -232,11 +263,13 @@ func serverRepo(r *Remote, repo *restic.Repo) (*restic.Repo, error) {
 
 // sftpOption makes restic reach the server as homebase does, also through
 // sudo. A connection of its own, as it may be in use for long.
-func sftpOption(r *Remote) string {
-	args := []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-		r.Target, r.shipd("backup", "sftp")}
+func sftpOption(r *Remote) string { return sftpCommand(r.Target, r.shipd("backup", "sftp")) }
+
+func sftpCommand(host string, command ...string) string {
+	args := append([]string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+		host}, command...)
 	for i, a := range args {
-		args[i] = "'" + a + "'" // neither has quotes
+		args[i] = "'" + a + "'" // none has quotes
 	}
 	return "sftp.command=" + strings.Join(args, " ")
 }
@@ -271,7 +304,7 @@ func copySnapshots(repo *restic.Repo, ids []string) error {
 
 // pull copies the server's new backups to this machine.
 func (v *vault) pull(r *Remote) (int, error) {
-	unlock, err := v.lock()
+	unlock, err := v.lock("")
 	if err != nil {
 		return 0, err
 	}
@@ -316,24 +349,7 @@ func (v *vault) pull(r *Remote) (int, error) {
 	if err != nil {
 		return 0, backupErr(err)
 	}
-	known, newest := map[string]bool{}, map[string]time.Time{}
-	for _, s := range have {
-		i := s.Info()
-		known[i.Key()] = true
-		if !s.Safety() && s.Time.After(newest[s.AppID()]) {
-			newest[s.AppID()] = s.Time.UTC()
-		}
-	}
-	var ids []string
-	var bytes int64
-	for _, s := range on.Snapshots {
-		// an older one that is missing here was dropped here
-		if known[s.Key()] || !s.Time.After(newest[s.AppID]) {
-			continue
-		}
-		ids = append(ids, s.ID)
-		bytes += s.Bytes
-	}
+	ids, bytes := missing(have, on.Snapshots)
 	if len(ids) > 0 {
 		step("Copying %d backups to %s %s", len(ids), short(v.Dir), errPalette.dim("(of "+humanBytes(bytes)+", only what is new)"))
 		if err := copySnapshots(both, ids); err != nil {
@@ -343,30 +359,44 @@ func (v *vault) pull(r *Remote) (int, error) {
 			return 0, backupErr(err)
 		}
 	}
-	if v.Checked == nil || time.Since(*v.Checked) > 7*24*time.Hour {
+	checked := v.Checked
+	if checked == nil || time.Since(*checked) > 7*24*time.Hour {
 		step("Checking the copies")
 		if _, err := repo.Run("check", "--read-data-subset", "5%"); err != nil {
 			return 0, backupErr(err)
 		}
 		now := time.Now().UTC()
-		v.Checked = &now
+		checked = &now
 	}
 	if have, err = repo.Snapshots(); err != nil {
 		return 0, backupErr(err)
 	}
-	rep := proto.BackupCopied{Machine: machineName(), Newest: map[string]time.Time{}}
-	for _, s := range have {
-		if !s.Safety() {
-			rep.Newest[s.AppID()] = s.Time.UTC() // oldest first
-		}
-	}
 	now := time.Now().UTC()
-	v.Copied = &now
-	if err := v.save(); err != nil {
+	if err := v.update(func(n *vault) { n.Copied, n.Checked = &now, checked }); err != nil {
 		return 0, err
 	}
-	b, _ := json.Marshal(rep)
-	return len(ids), r.Agent(strings.NewReader(string(b)), nil, "backup", "copied")
+	return len(ids), reportCopies(r, proto.BackupCopied{Machine: machineName()}, have)
+}
+
+// missing returns the backups in list that a repository with have needs, and
+// their size. An older one that it lacks was there and has been dropped.
+func missing(have []restic.Snapshot, list []proto.Snapshot) (ids []string, bytes int64) {
+	known, newest := map[string]bool{}, map[string]time.Time{}
+	for _, s := range have {
+		i := s.Info()
+		known[i.Key()] = true
+		if !s.Safety() && s.Time.After(newest[s.AppID()]) {
+			newest[s.AppID()] = s.Time.UTC()
+		}
+	}
+	for _, s := range list {
+		if known[s.Key()] || !s.Time.After(newest[s.AppID]) {
+			continue
+		}
+		ids = append(ids, s.ID)
+		bytes += s.Bytes
+	}
+	return ids, bytes
 }
 
 func machineName() string {
@@ -397,8 +427,16 @@ func pullAll() error {
 			fmt.Println(e.Logs)
 		}
 		failed = append(failed, v.Server)
-		if v.Copied == nil || time.Since(*v.Copied) > 48*time.Hour {
-			exec.Command("osascript", "-e", `display notification "No new copy for over 2 days. See ~/Library/Logs/homebase/backup.log" with title "homebase: backups are not copied"`).Run()
+		old := func(t *time.Time) bool { return t == nil || time.Since(*t) > 48*time.Hour }
+		text := ""
+		switch {
+		case old(v.Copied):
+			text = "No new copy for over 2 days."
+		case v.Offsite != nil && old(v.Offsite.Copied):
+			text = "No new offsite copy for over 2 days."
+		}
+		if text != "" {
+			exec.Command("osascript", "-e", `display notification "`+text+` See ~/Library/Logs/homebase/backup.log" with title "homebase: backups are not copied"`).Run()
 		}
 	}
 	if len(failed) > 0 {
@@ -418,10 +456,21 @@ func (v *vault) pullQuietly() error {
 			break
 		}
 	}
-	if err != nil {
+	if err == nil {
+		_, err = v.pull(r)
+	} else {
+		r = nil
+	}
+	if v.Offsite == nil {
 		return err
 	}
-	_, err = v.pull(r)
+	// also when the server is down: what this Mac has goes there
+	if _, oerr := v.pushOffsite(r); oerr != nil {
+		if err != nil {
+			return errors.Join(err, oerr)
+		}
+		return oerr
+	}
 	return err
 }
 
@@ -506,6 +555,8 @@ func runBackup(all, serverOnly bool) error {
 		Dir       string           `json:"dir,omitempty"`
 		Nightly   bool             `json:"nightly_copies"`
 		NewKey    bool             `json:"new_key,omitempty"`
+		Offsite   string           `json:"offsite,omitempty"`
+		Warnings  []string         `json:"warnings,omitempty"`
 	}
 	args := []string{"backup", "run"}
 	if app != "" {
@@ -527,13 +578,19 @@ func runBackup(all, serverOnly bool) error {
 				if err := installBackupAgent(); err != nil {
 					return err
 				}
-				v.Nightly = true
-				if err := v.save(); err != nil {
+				if err := v.update(func(n *vault) { n.Nightly = true }); err != nil {
 					return err
 				}
 			}
 		}
 		res.Nightly = v.Nightly
+		if v.Offsite != nil {
+			if _, err := v.pushOffsite(r); err != nil { // the backup is made and here; the next copy tries again
+				res.Warnings = append(res.Warnings, fmt.Sprintf("The copy on %s is not up to date: %v", v.Offsite.Host, err))
+			} else {
+				res.Offsite = v.Offsite.String()
+			}
+		}
 	}
 	if runErr != nil {
 		return runErr
@@ -555,6 +612,10 @@ func runBackup(all, serverOnly bool) error {
 			}
 			u.KV("Copy", short(v.Dir)+u.p.dim(when))
 		}
+		if res.Offsite != "" {
+			u.KV("Offsite", res.Offsite)
+		}
+		warnLines(u, res.Warnings)
 		if res.NewKey {
 			u.Hint("The backups are encrypted. Put the key into your password manager, too:", "homebase backup key")
 		}
@@ -942,8 +1003,7 @@ func runBackupOff() error {
 	for _, v := range list {
 		if v.Nightly {
 			n++
-			v.Nightly = false
-			if err := v.save(); err != nil {
+			if err := v.update(func(n *vault) { n.Nightly = false }); err != nil {
 				return err
 			}
 		}
@@ -957,6 +1017,9 @@ func runBackupOff() error {
 		u.Off("Backups are no longer copied to this Mac")
 		for _, v := range list {
 			u.KV("Kept", short(v.Dir))
+			if v.Offsite != nil {
+				u.KV("Kept", v.Offsite.String()+u.p.dim(" · no longer updated either"))
+			}
 		}
 		u.Para("The server goes on backing up every night.")
 	})
@@ -981,6 +1044,9 @@ func backupLines(u *UI, st *proto.AppStatus) {
 	s := " · " + humanBytes(b.Bytes)
 	if b.Copied != nil {
 		s += " · copy on " + b.CopiedTo + " from " + ago(*b.Copied) + " ago"
+	}
+	if b.Offsite != nil {
+		s += " · on " + b.OffsiteOn + " from " + ago(*b.Offsite) + " ago"
 	}
 	if b.Tested != nil {
 		s += " · tested " + ago(*b.Tested) + " ago"

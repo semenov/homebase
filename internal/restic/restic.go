@@ -101,6 +101,7 @@ type Repo struct {
 	Bin, Path, Password, Cache string
 	FromPath, FromPassword     string
 	Options                    []string // -o key=value
+	Limit                      int      // KiB/s to and from another machine; 0: none
 }
 
 // Cmd prepares a restic command.
@@ -111,6 +112,10 @@ func (r *Repo) Cmd(args ...string) *exec.Cmd {
 	}
 	for _, o := range r.Options {
 		args = append(args, "-o", o)
+	}
+	if r.Limit > 0 {
+		n := strconv.Itoa(r.Limit)
+		args = append(args, "--limit-upload", n, "--limit-download", n)
 	}
 	cmd := exec.Command(r.Bin, append(args, "--retry-lock", wait, "--cache-dir", r.Cache)...)
 	for _, e := range os.Environ() {
@@ -225,6 +230,16 @@ func (r *Repo) Exists() bool {
 	return err == nil
 }
 
+// Created is Exists for a repository on another machine.
+func (r *Repo) Created() (bool, error) {
+	_, err := r.Run("cat", "config")
+	var e *Error
+	if errors.As(err, &e) && e.Code == exitNoRepo {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Snapshot is one backup of one app.
 type Snapshot struct {
 	ID       string    `json:"id"`
@@ -293,7 +308,12 @@ func (r *Repo) Retain() error {
 	return err
 }
 
-const exitLocked = 11
+// restic's exit codes
+const (
+	exitNoRepo   = 10
+	exitLocked   = 11
+	ExitWrongKey = 12
+)
 
 func (r *Repo) retain() error {
 	before, err := r.Snapshots()

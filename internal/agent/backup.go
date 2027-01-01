@@ -716,8 +716,12 @@ func (st *backupState) status(a *proto.App, now time.Time) *proto.BackupStatus {
 	s := &proto.BackupStatus{Last: r.Last, Bytes: r.Bytes, Error: r.Error, Tested: r.Tested}
 	warn := func(format string, args ...any) { s.Warnings = append(s.Warnings, fmt.Sprintf(format, args...)) }
 	for m, c := range st.Copies {
-		if t, ok := c.Newest[backupID(a)]; ok && (s.Copied == nil || t.After(*s.Copied)) {
-			s.Copied, s.CopiedTo = &t, m
+		at, on := &s.Copied, &s.CopiedTo
+		if c.Offsite {
+			at, on = &s.Offsite, &s.OffsiteOn
+		}
+		if t, ok := c.Newest[backupID(a)]; ok && (*at == nil || t.After(**at)) {
+			*at, *on = &t, m
 		}
 	}
 	days := func(t time.Time) int { return int(now.Sub(t).Hours() / 24) }
@@ -741,6 +745,8 @@ func (st *backupState) status(a *proto.App, now time.Time) *proto.BackupStatus {
 		warn("The backups are only on the server. Run `homebase backup` on the Mac that should keep copies.")
 	case s.Copied != nil && old(*s.Copied) && !old(*r.Last):
 		warn("The newest copy on %s is from %d days ago.", s.CopiedTo, days(*s.Copied))
+	case s.Offsite != nil && old(*s.Offsite) && !old(*r.Last):
+		warn("The newest offsite copy on %s is from %d days ago.", s.OffsiteOn, days(*s.Offsite))
 	}
 	if r.TestError != "" {
 		warn("The last test restore failed: %s", r.TestError)

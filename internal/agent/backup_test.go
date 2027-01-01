@@ -108,6 +108,19 @@ func TestBackupWarnings(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+	// a third copy doesn't pass for the Mac's, and is missed when it gets old
+	st3 := func(h int) *proto.BackupStatus {
+		c := copies(32)
+		c["far"] = proto.BackupCopied{Offsite: true, Newest: map[string]time.Time{"x": *ago(h)}}
+		st := backupState{EnabledAt: *ago(900), RanAt: *ago(8), Apps: map[string]*appBackups{"x": {Last: ago(8)}}, Copies: c}
+		return st.status(a, now)
+	}
+	if s := st3(8); s.CopiedTo != "mac" || s.OffsiteOn != "far" || !s.Offsite.Equal(*ago(8)) || len(s.Warnings) != 0 {
+		t.Errorf("third copy: %+v", s)
+	}
+	if s := st3(100); len(s.Warnings) != 1 || !strings.Contains(s.Warnings[0], "offsite copy on far is from 4 days ago") {
+		t.Errorf("old third copy: %q", s.Warnings)
+	}
 	b := *a
 	b.BackupPaths = nil
 	st := backupState{EnabledAt: *ago(1), RanAt: *ago(1)}

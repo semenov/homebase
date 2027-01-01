@@ -214,6 +214,20 @@ Backups are encrypted and only changes are stored (both by [restic](https://rest
 warns when it is more than 2 days old. A new server gets an app back from the Mac's copies with
 `homebase backup restore my-app --from root@old-server --yes`, then `homebase deploy`.
 
+A third copy on another machine covers losing the server and the Mac together:
+
+```sh
+homebase backup offsite on backup@203.0.113.20   # any machine you reach with SSH
+homebase backup offsite                          # where it is, what it has
+```
+
+The Mac sends new backups there each time it has copied them from the server. The other machine
+needs no homebase and no root, only SFTP and the space, and it can't read the backups: the key
+(`homebase backup key`) isn't there, so keep it in your password manager. On a slow line,
+`--limit-mbit 4` leaves room for others. If both are lost, `homebase backup offsite fetch
+backup@203.0.113.20 -s root@old-server` brings the copies to a new Mac, and `restore --from` goes on
+from there.
+
 ### Monitoring
 
 homebase sends no alerts itself. `homebase checks` lists what a monitoring system should watch: an
@@ -459,6 +473,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase db add\|info\|shell\|backup\|restore` | Postgres for the app |
 | `homebase volume ls\|push\|pull` | Files in the app's volumes; `push` works before the first deploy and resumes |
 | `homebase backup [ls\|restore\|test\|key\|off]` | Back up now and copy it to this Mac; list, restore and test backups |
+| `homebase backup offsite [on\|off\|fetch]` | A third copy of the backups on another machine |
 | `homebase job [run\|logs\|stop NAME]` | Scheduled jobs: results and next runs, run one now, its output |
 | `homebase checks` | What a monitoring system should watch: addresses of all apps, timers of jobs and backups |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |

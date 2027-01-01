@@ -269,8 +269,11 @@ type BackupStatus struct {
 	Error    string     `json:"error,omitempty"`     // why the newest attempt failed
 	Copied   *time.Time `json:"copied,omitempty"`    // the newest backup that is also on another machine
 	CopiedTo string     `json:"copied_to,omitempty"` // that machine
-	Tested   *time.Time `json:"tested,omitempty"`    // the last time one was unpacked and checked
-	Warnings []string   `json:"warnings,omitempty"`
+	// the newest backup that is on a third machine, and which that is
+	Offsite   *time.Time `json:"offsite,omitempty"`
+	OffsiteOn string     `json:"offsite_on,omitempty"`
+	Tested    *time.Time `json:"tested,omitempty"` // the last time one was unpacked and checked
+	Warnings  []string   `json:"warnings,omitempty"`
 }
 
 // Snapshot is a backup of an app: files, database, env and homebase's record.
@@ -299,7 +302,8 @@ type BackupInfo struct {
 type BackupCopied struct {
 	Machine string               `json:"machine"`
 	At      time.Time            `json:"at"`
-	Newest  map[string]time.Time `json:"newest"` // by app ID
+	Newest  map[string]time.Time `json:"newest"`            // by app ID
+	Offsite bool                 `json:"offsite,omitempty"` // a third copy, made from another machine's
 }
 
 // BackupCheck is the result of unpacking a backup and looking at its files.
