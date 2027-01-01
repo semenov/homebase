@@ -110,6 +110,12 @@ func TestMissingEnvError(t *testing.T) {
 	if h := hint("DATABASE_URL"); !strings.Contains(h, "`homebase db add`") || strings.Contains(h, "env set") {
 		t.Error(h)
 	}
+	if h := hint("SITE_PASSWORD"); !strings.Contains(h, "`homebase env set SITE_PASSWORD --prod`") || !strings.Contains(h, "log in as guest") {
+		t.Error(h)
+	}
+	if err := missingEnvError([]string{"A", "SITE_PASSWORD"}); !strings.Contains(err.Error(), "(required_env and password in homebase.toml)") {
+		t.Error(err)
+	}
 	flagApp, flagServer = "staging", "root@x" // the commands must be for the same app
 	if h := hint("A", "B", "DATABASE_URL"); !strings.Contains(h, "`homebase env set --from-file A=PATH --from-file B=PATH --prod -a staging -s root@x`") ||
 		!strings.Contains(h, "`homebase db add -a staging -s root@x`") {

@@ -142,6 +142,7 @@ func runDeploy(arg string, o deployOpts) error {
 	}
 	// homebase.toml is the source of truth for the limit: no value removes it
 	args = append(args, "--memory", cmp.Or(o.memory, d.Memory, "none"))
+	args = append(args, "--password", strconv.FormatBool(bool(d.Password)))
 	if d.Public != nil {
 		args = append(args, "--public", strconv.FormatBool(*d.Public))
 	}
@@ -162,7 +163,11 @@ func runDeploy(arg string, o deployOpts) error {
 	if err := r.Agent(nil, nil, append(args, "--check")...); err != nil {
 		return err
 	}
-	if err := checkRequiredEnv(r, name, d.RequiredEnv); err != nil {
+	required := slices.Clone(d.RequiredEnv)
+	if bool(d.Password) && !slices.Contains(required, proto.PasswordEnv) {
+		required = append(required, proto.PasswordEnv)
+	}
+	if err := checkRequiredEnv(r, name, required); err != nil {
 		return err
 	}
 
@@ -241,6 +246,7 @@ func runDeploy(arg string, o deployOpts) error {
 		aliasLines(u, res.URL, res.Aliases)
 		pathLines(u, res.Paths, res.SharedWith)
 		portLine(u, res.Ports)
+		passwordLine(u, res.Password)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		jobLines(u, res.Jobs)
 		u.KV("Server", server)
@@ -266,7 +272,7 @@ func directPort(d *config.Deploy) int {
 	return 0
 }
 
-// checkRequiredEnv fails if variables in required_env have no value on the server.
+// checkRequiredEnv fails if variables the app requires have no value on the server.
 func checkRequiredEnv(r *Remote, app string, required []string) error {
 	if len(required) == 0 {
 		return nil
@@ -309,8 +315,15 @@ func missingEnvError(missing []string) error {
 	if len(set) < len(missing) {
 		hints = append(hints, "`homebase db add"+strings.TrimPrefix(target, " --prod")+"` creates a database and sets DATABASE_URL")
 	}
+	setting := "required_env"
+	if slices.Contains(missing, proto.PasswordEnv) {
+		hints = append(hints, "visitors log in as "+proto.PasswordUser+" with the value of "+proto.PasswordEnv)
+		if setting = "password"; len(missing) > 1 {
+			setting = "required_env and password"
+		}
+	}
 	return errf(proto.CodeEnvMissing, strings.Join(hints, "; ")+"; then deploy again",
-		"nothing was built: the server has no value for %s (required_env in %s)", strings.Join(missing, ", "), config.ProjectFile)
+		"nothing was built: the server has no value for %s (%s in %s)", strings.Join(missing, ", "), setting, config.ProjectFile)
 }
 
 // checkDeploy finds mistakes in the [deploy] table.
@@ -329,6 +342,9 @@ func checkDeploy(d *config.Deploy, domain string) error {
 	}
 	if d.Public != nil && !*d.Public && cmp.Or(domain, d.Domain) != "" {
 		return errf(CodeConfig, "remove domain, or public = false", "an app with public = false has no domain")
+	}
+	if d.Public != nil && !*d.Public && bool(d.Password) {
+		return errf(CodeConfig, "remove password, or public = false", "an app with public = false has no site to close with a password")
 	}
 	for i, k := range d.RequiredEnv {
 		switch {

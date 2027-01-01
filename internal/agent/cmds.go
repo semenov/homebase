@@ -51,6 +51,7 @@ func cmdHasImage(args []string) (any, error) {
 func appStatus(a *proto.App, all []*proto.App) *proto.AppStatus {
 	st := &proto.AppStatus{App: *a, State: "stopped"}
 	st.History = nil // see cmdReleases
+	st.Password, st.PasswordHash = a.PasswordHash != "", ""
 	st.Database, _ = loadDB(a.Name)
 	st.Jobs = jobStatuses(a, 0)
 	st.Backup = backupStatus(a)

@@ -46,6 +46,13 @@ const (
 	CodeInternal = "internal"
 )
 
+// What visitors of a site with `password = true` log in with: this user name and
+// the value of this variable in the app's env.
+const (
+	PasswordUser = "guest"
+	PasswordEnv  = "SITE_PASSWORD"
+)
+
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -150,6 +157,9 @@ type App struct {
 	// Private apps have no domain and no proxy route. Other apps on the server
 	// reach them at http://<name>:<port>; Aliases are then more such names.
 	Private bool `json:"private,omitempty"`
+	// PasswordHash is the bcrypt hash of the password that the proxy asks
+	// visitors for, in place of the value of PasswordEnv. Empty: an open site.
+	PasswordHash string `json:"password_hash,omitempty"`
 	// Seeded is set when files were pushed to the volumes before the first
 	// release: docker then no longer gives them the owner the image wants.
 	Seeded bool `json:"seeded,omitempty"`
@@ -334,7 +344,8 @@ type SharedApp struct {
 }
 
 type AppStatus struct {
-	App
+	App                      // without PasswordHash
+	Password   bool          `json:"password,omitempty"`    // visitors are asked for one
 	SharedWith []SharedApp   `json:"shared_with,omitempty"` // the other apps on its domains
 	Jobs       []JobStatus   `json:"jobs,omitempty"`        // instead of App's
 	Database   *Database     `json:"database,omitempty"`
@@ -392,6 +403,7 @@ type DeployResult struct {
 	Paths      []string    `json:"paths,omitempty"`
 	Ports      []string    `json:"ports,omitempty"`
 	SharedWith []SharedApp `json:"shared_with,omitempty"`
+	Password   bool        `json:"password,omitempty"` // visitors are asked for one
 	TLS        bool        `json:"tls"`
 	Release    Release     `json:"release"`
 	Warnings   []string    `json:"warnings,omitempty"`

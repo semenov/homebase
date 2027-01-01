@@ -34,7 +34,7 @@ func caddyConfPath(file string) string {
 func renderCaddySite(s site) []byte {
 	if !s.shared {
 		return []byte(fmt.Sprintf("# managed by homebase: app %s (do not edit, rewritten on every deploy)\n%s {\n%s}\n",
-			s.file, strings.Join(s.names, ", "), reverseProxy(s.routes[0].port)))
+			s.file, strings.Join(s.names, ", "), caddyRoute(s.routes[0])))
 	}
 	indent := func(s string) string {
 		return "\t\t" + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n\t\t") + "\n"
@@ -47,10 +47,10 @@ func renderCaddySite(s site) []byte {
 			continue
 		}
 		matcher := fmt.Sprintf("@%s_%d", r.app.Name, i+1)
-		fmt.Fprintf(&b, "\t\t%s path %s\n\t\thandle %s {\n%s\t\t}\n", matcher, strings.Join(r.paths, " "), matcher, indent(reverseProxy(r.port)))
+		fmt.Fprintf(&b, "\t\t%s path %s\n\t\thandle %s {\n%s\t\t}\n", matcher, strings.Join(r.paths, " "), matcher, indent(caddyRoute(r)))
 	}
 	if r := s.rest(); r != nil {
-		fmt.Fprintf(&b, "\t\t# everything else: %s\n\t\thandle {\n%s\t\t}\n", r.app.Name, indent(reverseProxy(r.port)))
+		fmt.Fprintf(&b, "\t\t# everything else: %s\n\t\thandle {\n%s\t\t}\n", r.app.Name, indent(caddyRoute(*r)))
 	} else {
 		b.WriteString("\t\thandle {\n\t\t\trespond \"Not found\" 404\n\t\t}\n")
 	}
@@ -65,12 +65,24 @@ func renderCaddySite(s site) []byte {
 // own (or when their app is redeployed, which stops the old container).
 const streamCloseDelay = "24h"
 
-// reverseProxy is the proxy directive of every site homebase writes.
-func reverseProxy(port int) string {
-	if !caddyAtLeast(2, 7) { // stream_close_delay is new in Caddy 2.7
-		return fmt.Sprintf("\treverse_proxy 127.0.0.1:%d\n", port)
+// caddyRoute are the directives that lead to an app.
+func caddyRoute(r siteRoute) string {
+	auth, options := "", ""
+	if caddyAtLeast(2, 7) { // stream_close_delay is new in Caddy 2.7
+		options = "\t\tstream_close_delay " + streamCloseDelay + "\n"
 	}
-	return fmt.Sprintf("\treverse_proxy 127.0.0.1:%d {\n\t\tstream_close_delay %s\n\t}\n", port, streamCloseDelay)
+	if hash := r.app.PasswordHash; hash != "" {
+		directive := "basic_auth"
+		if !caddyAtLeast(2, 8) {
+			directive = "basicauth" // its name before 2.8
+		}
+		auth = fmt.Sprintf("\t%s {\n\t\t%s %s\n\t}\n", directive, proto.PasswordUser, hash)
+		options += "\t\theader_up -Authorization\n" // the app would take it for a login of its own
+	}
+	if options != "" {
+		options = " {\n" + options + "\t}"
+	}
+	return fmt.Sprintf("%s\treverse_proxy 127.0.0.1:%d%s\n", auth, r.port, options)
 }
 
 var (

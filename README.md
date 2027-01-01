@@ -355,6 +355,27 @@ A deploy then stops before the build while the server has no value for one of th
   ✗ nothing was built: the server has no value for API_KEY (required_env in homebase.toml)  [env_missing]
 ```
 
+### A password for the site
+
+To show a draft only to some people, close the site with a password:
+
+```toml
+[deploy]
+password = true
+```
+
+```sh
+homebase env set SITE_PASSWORD --prod    # asks for the password
+homebase deploy
+```
+
+The browser then asks for a user name, which is always `guest`, and the password. The password is
+kept on the server like other secrets, never in homebase.toml; without one the deploy stops before
+the build. To open the site, remove the line and deploy.
+
+This is for pages people open in a browser. Phone apps and API clients can't log in this way, so
+don't use it for a server they connect to. Other apps on the same domain stay open.
+
 ### What gets built
 
 | Project | Image |
@@ -377,7 +398,8 @@ Python, Go) are exploited within days of being published. Earlier versions had
 `homebase share`; updating removes those shares and their tunnel.
 
 To show something, deploy it: `homebase deploy` runs it in a container on your server, where a
-hole in it stays away from your Mac. On your own network, `homebase init --lan` makes dev
+hole in it stays away from your Mac. A draft can have
+[a password](#a-password-for-the-site). On your own network, `homebase init --lan` makes dev
 servers reachable at `http://<name>.local`.
 
 ## homebase.toml
@@ -405,6 +427,7 @@ volumes = ["/data"]                # persistent paths
 release = "npm run migrate"        # runs before traffic switches
 memory = "256m"                    # memory limit
 required_env = ["API_KEY"]         # no deploy until these are set on the server ("Secrets")
+password = true                    # visitors need a password ("A password for the site")
 backup = ["/data"]                 # what the nightly backup saves from the volumes
 public = false                     # no domain: only other apps on the server reach it
 
@@ -558,8 +581,8 @@ still open 24 hours after a reload, so clients with very long ones must be able 
 The names on the server come from ship, homebase's deploy half before the two merged; servers
 set up by ship keep working as they are. If a server already runs nginx on port 443, homebase uses
 it instead of Caddy: it writes `ship-<app>.conf` files (`ship-_path-<domain>.conf` for a domain split
-by path), checks every change with `nginx -t` and
-gets certificates with certbot. With `--wildcard cloudflare` (and a DNS API token), Caddy gets
+by path) and the hashes of site passwords in `/etc/nginx/homebase-passwords/`, checks every change
+with `nginx -t` and gets certificates with certbot. With `--wildcard cloudflare` (and a DNS API token), Caddy gets
 one `*.<domain>` certificate, so new apps have HTTPS instantly.
 
 ## Coming from ship

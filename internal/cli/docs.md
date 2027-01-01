@@ -283,7 +283,8 @@ command fails rather than leave the app out: keep the last list then, and report
 - app, container (of the current release; every deploy changes it)
 - type, target: `http` and a URL (the health path on the domain), or `tcp` / `tls` and host:port
 - from: `anywhere`, or `server` when the address works only on the server itself: private apps, health
-  ports that aren't in `ports`, and apps with `paths` that don't include the health path
+  ports that aren't in `ports`, and apps with `paths` that don't include the health path. A site with a
+  password has such a check besides those of its domains, where the proxy answers 401 even if the app is down
 - alias: true when the address is on one of the app's aliases
 - ok_below: for http, every status below it (500) is fine, as in a deploy; don't follow redirects
 - any_certificate: true for `tls`: the app brings its own, so don't verify it
@@ -403,13 +404,39 @@ aliases; its clients reconnect once, as with any deploy); 2. deploy the other ap
 `domain`. The other way round is refused, since the first app still has the whole domain. Between the
 two steps the remaining paths answer 404.
 
+## A password for the site
+
+    [deploy]
+    password = true
+
+For a draft that not everyone may see. The server's proxy then asks every visitor for a user name and a
+password before anything reaches the app: the user name is always `guest`, the password is the
+variable SITE_PASSWORD of the deployed app. The file only says that there is one; never write the
+password into it, it is committed.
+
+    homebase env set SITE_PASSWORD --prod               asks for it, or reads a pipe
+    homebase env set --from-file SITE_PASSWORD=PATH --prod
+    homebase deploy
+
+- Set it before the first deploy, too. Without a value the deploy stops before the build (`env_missing`),
+  so the site is never open by mistake. Setting another one restarts the app, and then only that works.
+- Only for pages in a browser. Phone apps, API clients, webhooks and pages that send an Authorization
+  header of their own don't get past it (401): don't use it for an app they connect to.
+- It closes the domain, aliases and all paths of this app, not those of another app on the same domain,
+  nor its `ports`. The health check and other apps on the server reach the container directly, without it.
+- The app doesn't see the Authorization header. It works with Caddy and with nginx. With nginx there is
+  HTTPS only once certbot got a certificate; a warning says so when the password would go over http.
+- To open the site, remove the line and deploy. `status --prod` has `password: true` while it is closed.
+- There is one password for all. An app with accounts needs its own login.
+
 ## Showing a project to others
 
 There is no way to publish a dev server from this Mac: it runs as the user, with their files
 and keys, so a hole in it or its runtime would be a hole into the Mac. (`homebase share` of
 older versions is gone; updating removes those shares and their tunnel.) To show a project,
 deploy it (`homebase deploy`): it runs in a container on the server. Devices on the same
-network can open dev servers at http://<name>.local after `homebase init --lan`.
+network can open dev servers at http://<name>.local after `homebase init --lan`. If only some people may
+see it, close it with a password (above).
 
 ## homebase.toml
 
@@ -436,6 +463,7 @@ network can open dev servers at http://<name>.local after `homebase init --lan`.
     release = "npm run migrate"           # runs before traffic switches
     memory = "256m"                       # removing it removes the limit
     required_env = ["API_KEY"]            # no deploy until these are set on the server
+    password = true                       # visitors need SITE_PASSWORD, see above
     backup = ["/data"]                    # what the nightly backup saves; [] = nothing
     public = false                        # private: no domain, only other apps reach it
     name = "my-api"                       # app name on the server, if not `name`

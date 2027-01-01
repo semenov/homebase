@@ -161,3 +161,30 @@ func TestSettingsWithoutProject(t *testing.T) {
 		t.Errorf("got %+v", d)
 	}
 }
+
+func TestPassword(t *testing.T) {
+	dir := t.TempDir()
+	write := func(line string) (*Project, error) {
+		os.WriteFile(filepath.Join(dir, ProjectFile), []byte("name = \"x\"\n[deploy]\nport = 1\n"+line+"\n"), 0o644)
+		return LoadProject(dir)
+	}
+	p, err := write("password = true")
+	if err != nil || !p.Deploy.Password {
+		t.Fatalf("%v %+v", err, p)
+	}
+	p.Save(dir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ProjectFile)); !strings.Contains(string(b), "password = true") {
+		t.Errorf("homebase.toml:\n%s", b)
+	}
+	if p, err = write(""); err != nil || p.Deploy.Password {
+		t.Errorf("no line: %v", err)
+	}
+	p.Save(dir)
+	if b, _ := os.ReadFile(filepath.Join(dir, ProjectFile)); strings.Contains(string(b), "password") {
+		t.Errorf("homebase.toml:\n%s", b)
+	}
+	// the mistake to expect: it must say where the password goes, and not print it
+	if _, err = write(`password = "hunter2"`); err == nil || !strings.Contains(err.Error(), "homebase env set SITE_PASSWORD --prod") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("a password in the file: %v", err)
+	}
+}

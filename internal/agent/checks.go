@@ -67,7 +67,9 @@ func planChecks(cfg *serverConfig, apps []*proto.App) ([]proto.Check, error) {
 			c.Target = siteScheme(cfg, sites[i], d) + "://" + d + a.HealthPath
 			out = append(out, c)
 		}
-		if !found {
+		// on a closed site the proxy answers, with 401, whether or not the app does
+		if !found || a.PasswordHash != "" {
+			c.Alias = false
 			c.From = proto.FromServer
 			c.Target = "http://127.0.0.1:" + strconv.Itoa(a.Current.HostPort) + a.HealthPath
 			out = append(out, c)

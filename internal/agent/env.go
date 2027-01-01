@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/semenov/homebase/internal/proto"
@@ -122,6 +123,16 @@ func changeEnv(app string, set, unset []string) (map[string]string, error) {
 		}
 		if strings.ContainsAny(v, "\n\r") {
 			return nil, proto.Errf(proto.CodeUsage, "", "value of %s contains a newline, which docker env files do not support", k)
+		}
+		if k == proto.PasswordEnv {
+			if err := checkPasswordChange(app, v, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if slices.Contains(unset, proto.PasswordEnv) {
+		if err := checkPasswordChange(app, "", true); err != nil {
+			return nil, err
 		}
 	}
 	unlock, err := lockEnv(app)

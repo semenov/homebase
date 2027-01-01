@@ -27,6 +27,7 @@ const (
 // what the app has; lists are JSON, to tell an empty one from none.
 type settings struct {
 	domain, health, memory, public, stopFirst string
+	password                                  string
 	paths, ports, jobs, backup                string
 	volumes, aliases                          stringList
 }
@@ -48,6 +49,7 @@ func cmdDeploy(args []string) (any, error) {
 	fs.StringVar(&s.memory, "memory", "", `memory limit like "256m"; "none" removes it`)
 	fs.StringVar(&s.public, "public", "", `"true" or "false" (a new app is public)`)
 	fs.StringVar(&s.stopFirst, "stop-first", "", `"true": stop the old release before the new one starts`)
+	fs.StringVar(&s.password, "password", "", `"true": the proxy asks visitors for the password in the app's env`)
 	fs.StringVar(&s.paths, "paths", "", "the only paths the app answers on its domains; [] = all")
 	fs.StringVar(&s.ports, "ports", "", "public ports that go straight to the container; [] = none")
 	fs.StringVar(&s.jobs, "jobs", "", "scheduled jobs; they replace the app's jobs")
@@ -94,6 +96,11 @@ func cmdDeploy(args []string) (any, error) {
 	if *check {
 		return map[string]string{"app": a.Name}, nil
 	}
+	if s.password == "true" { // not earlier: a check comes before the password is set
+		if err := hashPassword(cfg, a); err != nil {
+			return nil, err
+		}
+	}
 	res, err := release(cfg, a, next, *timeout, *releaseCmd)
 	if err != nil {
 		return nil, err
@@ -136,6 +143,12 @@ func (s *settings) apply(cfg *serverConfig, a *proto.App) (warnings []string, er
 	}
 	if err := s.applyNames(cfg, a); err != nil {
 		return nil, err
+	}
+	if s.password == "true" && a.Private {
+		return nil, proto.Errf(proto.CodeConfig, "remove `password`, or public = false", "a private app has no site to close with a password")
+	}
+	if s.password == "false" || a.Private {
+		a.PasswordHash = ""
 	}
 	if s.health != "" {
 		if _, _, err := proto.PortHealth(s.health); err != nil {
@@ -271,6 +284,11 @@ func defaultDomain(cfg *serverConfig, app string) (string, error) {
 // runs; it is started again if the new one fails at any point.
 // rel has the image, the container port and what the history says about it.
 func release(cfg *serverConfig, a *proto.App, rel proto.Release, timeout time.Duration, releaseCmd string) (*proto.DeployResult, error) {
+	if a.PasswordHash != "" {
+		if err := hashPassword(cfg, a); err != nil {
+			return nil, err
+		}
+	}
 	envFile, err := ensureEnvFile(a.Name)
 	if err != nil {
 		return nil, err
@@ -428,7 +446,7 @@ func release(cfg *serverConfig, a *proto.App, rel proto.Release, timeout time.Du
 	}
 	pruneReleases(a)
 	apps, _ := listApps()
-	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), TLS: a.TLS, Release: rel, Warnings: warnings}, nil
+	return &proto.DeployResult{App: a.Name, Private: a.Private, URL: a.URL, Domain: a.Domain, Aliases: a.Aliases, Paths: a.Paths, Ports: a.Ports, SharedWith: sharedWith(a, apps), Password: a.PasswordHash != "", TLS: a.TLS, Release: rel, Warnings: warnings}, nil
 }
 
 // containerEnv returns the docker run flags shared by the app container and its

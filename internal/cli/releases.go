@@ -28,6 +28,7 @@ func prodRelease(verb string, timeout time.Duration, agentArgs ...string) error 
 		aliasLines(u, res.URL, res.Aliases)
 		pathLines(u, res.Paths, res.SharedWith)
 		portLine(u, res.Ports)
+		passwordLine(u, res.Password)
 		u.KV("Release", res.Release.ID+u.p.dim(" · "+res.Release.Image))
 		if s := res.Release.Source; s != nil {
 			u.KV("Commit", sourceText(s)+u.p.dim(" "+s.Subject))

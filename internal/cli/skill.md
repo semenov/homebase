@@ -50,6 +50,9 @@ Deploy:
    `homebase env set KEY --prod` (stored on the server). Never put them in homebase.toml, which is
    committed. Names of those the app can't do without: `required_env = ["KEY"]` under [deploy]; a
    deploy without them stops before the build with `env_missing`.
+9. A draft that not everyone may see: `password = true` under [deploy] and the password in
+   `homebase env set SITE_PASSWORD --prod`; visitors log in as `guest`. Only for pages in a browser,
+   not for servers that phone apps or API clients connect to.
 
 Rules:
 

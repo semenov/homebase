@@ -156,6 +156,7 @@ func prodLines(u *UI, st *proto.AppStatus, server string) {
 	aliasLines(u, st.URL, st.Aliases)
 	pathLines(u, st.Paths, st.SharedWith)
 	portLine(u, st.Ports)
+	passwordLine(u, st.Password)
 	if c := st.Current; c != nil {
 		text := " · deployed " + ago(c.DeployedAt) + " ago"
 		if c.Source != nil {
@@ -238,6 +239,13 @@ func pathLines(u *UI, paths []string, others []proto.SharedApp) {
 func portLine(u *UI, ports []string) {
 	if len(ports) > 0 {
 		u.KV("Ports", strings.Join(ports, ", ")+u.p.dim(" (public, straight to the app)"))
+	}
+}
+
+// passwordLine tells how visitors get in when the site is closed with a password.
+func passwordLine(u *UI, on bool) {
+	if on {
+		u.KV("Password", "visitors log in as "+proto.PasswordUser+u.p.dim(" with "+proto.PasswordEnv+" (homebase env --prod --reveal)"))
 	}
 }
 
@@ -886,6 +894,9 @@ func appTable(u *UI, title string, apps []*proto.AppStatus) {
 		}
 		if a.Private {
 			detail += " · private"
+		}
+		if a.Password {
+			detail += " · password"
 		}
 		if len(a.Paths) > 0 {
 			detail += " · only " + strings.Join(a.Paths, ", ")

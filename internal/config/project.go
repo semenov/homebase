@@ -61,10 +61,25 @@ type Deploy struct {
 	// RequiredEnv are variables that must be set on the server, or a deploy
 	// stops before the build.
 	RequiredEnv []string `toml:"required_env,omitempty"`
+	// Password: the proxy asks visitors for the value of proto.PasswordEnv.
+	Password Password `toml:"password,omitempty"`
 	// Public = false: no domain and no proxy route, only other apps on the
 	// server reach it. nil keeps what the app is (a new one is public).
 	Public *bool       `toml:"public"`
 	Jobs   []proto.Job `toml:"jobs,omitempty"` // commands that run on a schedule
+}
+
+// Password tells whether the site is closed with a password. It is a type of its
+// own for the error when somebody writes the password itself into the file.
+type Password bool
+
+func (p *Password) UnmarshalTOML(v any) error {
+	on, ok := v.(bool)
+	if !ok {
+		return errors.New("password under [deploy] is true or false, as this file is committed; the password itself goes to the server: homebase env set " + proto.PasswordEnv + " --prod")
+	}
+	*p = Password(on)
+	return nil
 }
 
 // empty tells whether nothing is set, so that the table can be left out. An

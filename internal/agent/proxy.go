@@ -104,7 +104,12 @@ func rerouteApp(cfg *serverConfig, name string) error {
 	}
 	if err == nil {
 		progress("Re-routing %s", a.Name)
-		_, err = routeAndSave(cfg, a)
+		if a.PasswordHash != "" {
+			err = hashPassword(cfg, a) // the proxies want different ones
+		}
+		if err == nil {
+			_, err = routeAndSave(cfg, a)
+		}
 	}
 	return err
 }

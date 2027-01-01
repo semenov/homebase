@@ -43,6 +43,11 @@ var siteTmpl = template.Must(template.New("site").Parse(`# managed by ship: {{.W
 {{- if not .Port}}
         return 404;
 {{- else}}
+{{- if .Password}}
+        auth_basic "{{.App}}";
+        auth_basic_user_file {{.Password}};
+        proxy_set_header Authorization "";
+{{- end}}
         proxy_pass http://127.0.0.1:{{.Port}};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -96,6 +101,22 @@ server {
 type nginxLocation struct {
 	Match string
 	Port  int // 0: not found
+	App   string
+	// Password is the file with the password that visitors need, "" for none.
+	Password string
+}
+
+// nginxPasswords has a file for each app whose site is closed with a password.
+// It is outside the folders whose files nginx includes.
+var nginxPasswords = "/etc/nginx/homebase-passwords"
+
+func passwordFile(app string) string { return filepath.Join(nginxPasswords, app) }
+
+func (l *nginxLocation) to(r siteRoute) {
+	l.Port, l.App = r.port, r.app.Name
+	if r.app.PasswordHash != "" {
+		l.Password = passwordFile(r.app.Name)
+	}
 }
 
 // nginxLocations are the locations of a site. nginx tries exact ones first and
@@ -109,12 +130,14 @@ func nginxLocations(s site) []nginxLocation {
 			if isPrefix(p) {
 				match = "~ ^" + regexp.QuoteMeta(strings.TrimSuffix(p, "*"))
 			}
-			out = append(out, nginxLocation{match, r.port})
+			l := nginxLocation{Match: match}
+			l.to(r)
+			out = append(out, l)
 		}
 	}
 	last := nginxLocation{Match: "/"}
 	if r := s.rest(); r != nil {
-		last.Port = r.port
+		last.to(*r)
 	}
 	return append(out, last)
 }
@@ -193,7 +216,40 @@ func applyNginxSites(cfg *serverConfig, sites []site, changed *proto.App, gone [
 		cert, _ := siteCert(s)
 		return renderSite(cfg, s, cert)
 	}
-	return applyFiles(siteChanges(sites, gone, func(f string) string { return siteConfPath(cfg, f) }, render, touch), activateNginx)
+	changes := siteChanges(sites, gone, func(f string) string { return siteConfPath(cfg, f) }, render, touch)
+	if err := passwordChanges(changes, sites, append([]string{changed.Name}, gone...)); err != nil {
+		return err
+	}
+	return applyFiles(changes, activateNginx)
+}
+
+// passwordChanges adds the password files of the named apps to changes.
+func passwordChanges(changes map[string][]byte, sites []site, names []string) error {
+	for _, name := range names {
+		var want []byte // nil: no file
+		for _, s := range sites {
+			for _, r := range s.routes {
+				if r.app.Name == name && r.app.PasswordHash != "" {
+					want = []byte(proto.PasswordUser + ":" + r.app.PasswordHash + "\n")
+				}
+			}
+		}
+		file := passwordFile(name)
+		old, err := os.ReadFile(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if bytes.Equal(old, want) {
+			continue
+		}
+		if want != nil {
+			if err := os.MkdirAll(nginxPasswords, 0o755); err != nil {
+				return err
+			}
+		}
+		changes[file] = want
+	}
+	return nil
 }
 
 func reloadNginx() error {
@@ -290,6 +346,9 @@ func nginxTLS(cfg *serverConfig, a *proto.App) []string {
 		}
 	}
 	nginxURL(a)
+	if a.PasswordHash != "" && !a.TLS {
+		warnings = append(warnings, "without HTTPS the site's password goes over the network unencrypted")
+	}
 	return warnings
 }
 
