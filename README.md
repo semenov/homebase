@@ -189,6 +189,23 @@ release's image and the app's env and volumes. A job never runs twice at once, a
 doesn't touch a running one. `homebase job` and `homebase status` show the last results and the
 next run; `homebase job run daily` runs it now, `homebase job logs daily` shows its output.
 
+### Running a program once
+
+```sh
+homebase run --prod -- node scripts/fix-users.js --dry-run
+homebase run --prod -- python - < report.py > report.csv
+homebase run --prod sh          # a shell, in a terminal
+```
+
+`homebase run` starts a program on the server in a new container beside the running app, with the
+current release's image and the app's env, secrets, volumes and database. Input, output and the exit
+code are the program's. It works with the app's real data and nothing undoes what it does, so it
+runs only with `--prod`; take a `homebase backup` before you change data.
+
+The program is started without a shell: for pipes, `$VARIABLES` or several commands, use
+`sh -c '...'`. It is stopped when you press Ctrl-C or the connection drops; what takes hours is better
+a [job](#scheduled-jobs).
+
 ### Backups
 
 ```toml
@@ -532,6 +549,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase backup [ls\|restore\|test\|key\|off]` | Back up now and copy it to this Mac; list, restore and test backups |
 | `homebase backup offsite [on\|off\|fetch]` | A third copy of the backups on another machine |
 | `homebase job [run\|logs\|stop NAME]` | Scheduled jobs: results and next runs, run one now, its output |
+| `homebase run --prod -- PROGRAM [ARG...]` | Run a program once on the server, with the deployed app's image, env and data (`--memory`) |
 | `homebase checks` | What a monitoring system should watch: addresses of all apps, timers of jobs and backups |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |

@@ -504,6 +504,13 @@ func volumeCommit(app, p string, restart bool) (any, error) {
 	if replaced > 0 && job != "" && (openDB != "" || restart) {
 		return nil, proto.Errf(proto.CodeLocked, "the files are uploaded; run the command again when the job is done", "the job %q is running and may be using the files", job)
 	}
+	if replaced > 0 && (openDB != "" || restart) {
+		unlockRuns, err := holdRuns(a.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer unlockRuns()
+	}
 	if openDB != "" && running && !restart {
 		return nil, proto.Errf(proto.CodeConfirm, "it is uploaded; run the command again with --restart to stop the app for a moment while the file is replaced",
 			"the app has the SQLite database %s open: replacing it now could damage it", openDB)

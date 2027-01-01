@@ -54,6 +54,10 @@ Deploy:
    `homebase env set SITE_PASSWORD --prod`; visitors log in as `guest`. Only for pages in a browser,
    not for servers that phone apps or API clients connect to.
 
+10. A one-off program with the deployed app's image, env and data (a script, a data fix, a look into
+   its files): `homebase run --prod -- PROGRAM ARGS`, not ssh and docker. It changes the REAL data: run
+   only what the task needs, and `homebase backup` first if it writes.
+
 Rules:
 
 - Leave dev servers running unless the user wants them stopped (`homebase stop`).

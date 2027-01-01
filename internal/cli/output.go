@@ -59,9 +59,13 @@ func fail(err error) int {
 	if !errors.As(err, &e) {
 		e = &Error{Code: CodeInternal, Message: err.Error()}
 	}
+	code := proto.ExitCode(e.Code)
+	if e.ExitCode != 0 {
+		code = e.ExitCode
+	}
 	if jsonOut {
 		writeJSON(response{OK: false, Error: e})
-		return proto.ExitCode(e.Code)
+		return code
 	}
 	p := errPalette
 	fmt.Fprintf(os.Stderr, "\n  %s %s  %s\n", p.red("✗"), p.bold(e.Message), p.dim("["+e.Code+"]"))
@@ -75,5 +79,5 @@ func fail(err error) int {
 		fmt.Fprintf(os.Stderr, "\n%s", wrapDim(p, e.Hint, "    "))
 	}
 	fmt.Fprintln(os.Stderr)
-	return proto.ExitCode(e.Code)
+	return code
 }

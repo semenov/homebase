@@ -327,6 +327,11 @@ func backupRestore(repo *restic.Repo, name, id string, withEnv bool) (any, error
 		}
 		defer unlock()
 	}
+	unlockRuns, err := holdRuns(a.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockRuns()
 	if a.Current != nil {
 		if err := stopApp(a); err != nil {
 			return nil, err

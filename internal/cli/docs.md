@@ -201,6 +201,33 @@ the server was down starts once it is back.
 `status --prod` shows each job's last result and next run. States of a run: running, ok, failed
 (exit_code), timeout, out_of_memory, stopped, interrupted (e.g. the server went down).
 
+## Running a program once
+
+    homebase run --prod -- node scripts/fix-users.js --dry-run
+    homebase run --prod -- sh -c 'ls -la "$DATA_DIR" | head'
+    homebase run --prod -- python - < report.py > report.csv      stdin and stdout work as usual
+
+This runs a program on the server in a new container beside the running app: the image of the current
+release, the app's env with its secrets, its volumes, Postgres and private apps. Use it instead of
+ssh and docker for a one-off script, a data fix or a look into the files. The app goes on untouched, and
+deploys don't touch the program.
+
+- It works with the REAL DATA of the app, and nothing undoes what it does. So it never runs by itself and
+  needs --prod; without it nothing is started (`confirmation_required`). Run only what the user asked
+  for or what their task needs. Before changing data: `homebase backup`, and a dry run if there is one.
+- The program is started as it is, without a shell and without the image's ENTRYPOINT. Pipes, $VARIABLES
+  or several commands need sh -c '...' (if the image has a shell). It must be in the image: what .dockerignore
+  leaves out isn't there, but a script can come over stdin. Files it writes outside volumes are lost.
+- homebase's own options (--memory 1g, -a NAME) come before the program, all after it is the program's.
+- homebase ends with the program's exit code. --json gives release, command, exit_code, stdout and stderr (the
+  last 4 MB of each); if the program fails, the error is `run_failed` with exit_code and the end of its output.
+- It is stopped (SIGTERM, 30 seconds later SIGKILL) when homebase ends or the connection drops. For hours of
+  work use a job, which doesn't depend on the connection.
+- The app's memory limit doesn't apply, nor does it get the app's ports. With `stop_first` the app still
+  runs beside it, so don't open files that only one process may use.
+- Meanwhile `rename`, `backup restore` and `volume push --restart` are refused. In a terminal,
+  `homebase run --prod sh` opens a shell.
+
 ## Backups
 
     [deploy]
@@ -240,7 +267,7 @@ status says so; `backup = []` means that is intended.
 are swapped. What the app wrote between that save and the stop is lost. Everything in the backed-up
 paths is replaced, other files stay. The app keeps its env; --env restores that, too (except
 DATABASE_URL). --at 2026-12-18 means the last backup up to the end of that day. It is refused while
-a job runs.
+a job or `homebase run` runs.
 
 A new server: `homebase server add`, then `homebase backup restore APP --from root@old-server --yes`
 takes the backup from this Mac's copies and brings back files, database and env; `homebase deploy`
@@ -531,6 +558,8 @@ On your server:
     homebase db restore FILE --yes  replace the database (pg_dump -Fc or .sql); backup first
     homebase volume ls|push|pull    files in the app's volumes (see above)
     homebase job [run|logs|stop N]  scheduled jobs (see above)
+    homebase run --prod [--memory 1g] -- PROGRAM [ARG...]   run a program once with the app's
+                                    image, env and data (see above)
     homebase backup [ls|restore|test|key|off]   backups (see above)
     homebase backup offsite [on|off|fetch]      a third copy on another machine
     homebase checks                 what a monitoring system should watch (see above)
@@ -613,9 +642,10 @@ volumes (docker names), database, project_file (homebase.toml if updated), dev_s
     release_command_failed  5     the release command failed; the old release still serves
     proxy_config_failed     5     the server's proxy rejected the route
     database_failed         5     database operation failed
-    deploy_in_progress      5     another deploy, upload or job of the app runs; retry
+    deploy_in_progress      5     another deploy, upload, job or `homebase run` of the app runs; retry
     backup_failed           5     a backup, its copy or its test failed; see logs
     job_failed              5     `job run --wait`: the job failed; see logs
+    run_failed              *     the program of `homebase run` failed: its own exit code (130: Ctrl-C)
     ssh_failed              6     `ssh user@host` must work without a password prompt
     server_not_found        7     no dev server here: run `homebase`, or pass -a NAME
     app_not_found           7     not deployed on the server: `homebase deploy`

@@ -86,6 +86,11 @@ func Main(args []string) int {
 			break
 		}
 		data, err = cmdJob(rest)
+	case "run":
+		if len(rest) > 0 && rest[0] == "attach" {
+			return runAttach(rest[1:]) // all output is the program's
+		}
+		data, err = cmdRun(rest)
 	case "volume":
 		if len(rest) > 0 && rest[0] == "send" {
 			if err = volumeSend(rest[1:]); err == nil {

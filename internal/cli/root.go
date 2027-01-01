@@ -98,7 +98,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), releasesCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(), checksCmd(),
+		deployCmd(), releasesCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), runCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(), checksCmd(),
 		agentsCmd(), docsCmd(), versionC, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -170,6 +170,7 @@ func helpText() string {
 		cmdDoc{"db", "its Postgres: add, info, shell, backup, restore"},
 		cmdDoc{"volume", "files in its volumes: push (before the first deploy too), ls, pull"},
 		cmdDoc{"job", "its scheduled jobs: results, run, logs, stop"},
+		cmdDoc{"run --prod CMD", "run a program once with the app's env and data"},
 		cmdDoc{"backup", "nightly backups: now, ls, restore, test"},
 		cmdDoc{"destroy", "remove the app; its data is kept unless --data"},
 		cmdDoc{"eject", "write the generated Dockerfile into the project"},

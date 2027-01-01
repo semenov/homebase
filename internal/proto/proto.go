@@ -42,6 +42,7 @@ const (
 	CodeNoRelease  = "release_not_found" // not one of those that are kept
 	CodeJob        = "job_failed"
 	CodeBackup     = "backup_failed"
+	CodeRun        = "run_failed" // the program of `homebase run`, whose exit code it has
 
 	CodeInternal = "internal"
 )
@@ -58,6 +59,8 @@ type Error struct {
 	Message string `json:"message"`
 	Hint    string `json:"hint,omitempty"`
 	Logs    string `json:"logs,omitempty"`
+	// ExitCode is that of the program of `homebase run`; homebase ends with it, too.
+	ExitCode int `json:"exit_code,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -76,7 +79,7 @@ func ExitCode(code string) int {
 	case CodeBuild, CodeUpload:
 		return 4
 	case CodePortInUse, CodeStartFailed, CodeNotListening, CodeLaunchd,
-		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase, CodeJob, CodeBackup:
+		CodeContainer, CodeHealth, CodeProxy, CodeLocked, CodeRelease, CodeDatabase, CodeJob, CodeBackup, CodeRun:
 		return 5
 	case CodeSSH:
 		return 6
@@ -204,6 +207,20 @@ const (
 	RunStopped     = "stopped"     // by `homebase job stop`, or the server shut down
 	RunInterrupted = "interrupted" // ended without a result, e.g. the server lost power
 )
+
+// RunStart is a one-off command that is ready to run, RunResult how it ended:
+// ok, failed, out_of_memory, stopped (the connection ended) or interrupted (it
+// did not start, or is gone).
+type RunStart struct {
+	App       string `json:"app"`
+	Release   string `json:"release"`
+	Container string `json:"container"`
+}
+
+type RunResult struct {
+	State    string `json:"state"`
+	ExitCode int    `json:"exit_code"`
+}
 
 // JobRun is one run of a job.
 type JobRun struct {

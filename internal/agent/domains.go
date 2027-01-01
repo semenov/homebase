@@ -298,6 +298,11 @@ func cmdRename(args []string) (any, error) {
 	if job := runningJob(a); job != "" {
 		return nil, proto.Errf(proto.CodeLocked, "wait for it, or stop it: homebase job stop "+job+" -a "+a.Name, "the job %q is running", job)
 	}
+	unlockRuns, err := holdRuns(a.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockRuns()
 
 	n := *a
 	n.Name = *to
