@@ -148,7 +148,9 @@ func reverseProxy(name string, srv *config.Server, rewrite func(*httputil.ProxyR
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprintf(w, "homebase: %q is not responding on port %d.\n\nStart it:  homebase start %s\nLogs:      homebase logs %s\n\n(%v)\n",
+			// Commands that work from any folder: `homebase start` takes the
+			// project from the current one, restart also starts a stopped server.
+			fmt.Fprintf(w, "homebase: %q is not responding on port %d.\n\nStart it:  homebase restart -a %s\nLogs:      homebase logs -a %s\n\n(%v)\n",
 				name, srv.Port, name, name, err)
 		},
 	}
