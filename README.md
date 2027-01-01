@@ -213,6 +213,16 @@ Backups are encrypted and only changes are stored (both by [restic](https://rest
 warns when it is more than 2 days old. A new server gets an app back from the Mac's copies with
 `homebase backup restore my-app --from root@old-server --yes`, then `homebase deploy`.
 
+### Monitoring
+
+homebase sends no alerts itself. `homebase checks` lists what a monitoring system should watch: an
+address for every deployed app, made from its domains and its `health`, and the systemd timers of jobs
+and nightly backups. An agent on the server gets the same list as JSON from `shipd checks` (as root),
+so new apps are watched as soon as they are deployed, with nothing to set up per app.
+
+A job or a nightly backup that fails leaves its systemd service in the state `failed`, which most
+monitoring agents report. `homebase docs` describes the fields of the list.
+
 ### Private apps
 
 With `public = false` under `[deploy]` an app gets no domain and no proxy route. Other apps on the
@@ -438,6 +448,7 @@ For scripts and agents, every command takes `--json`:
 | `homebase volume ls\|push\|pull` | Files in the app's volumes; `push` works before the first deploy and resumes |
 | `homebase backup [ls\|restore\|test\|key\|off]` | Back up now and copy it to this Mac; list, restore and test backups |
 | `homebase job [run\|logs\|stop NAME]` | Scheduled jobs: results and next runs, run one now, its output |
+| `homebase checks` | What a monitoring system should watch: addresses of all apps, timers of jobs and backups |
 | `homebase destroy --yes [--data]` | Remove the app from the server; data is kept unless `--data` |
 | `homebase eject` | Write the generated Dockerfile and .dockerignore into the project |
 | `homebase server add user@host` / `server` | Set up a server (`--install`, `--domain`, `--wildcard`) / see how it does |

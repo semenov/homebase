@@ -221,8 +221,10 @@ func testAndRecord(repo *restic.Repo, a *proto.App, id string) (*proto.BackupChe
 	return res, err
 }
 
-// testDue tests the newest backup of every app once a week.
-func testDue(repo *restic.Repo, apps []*proto.App) {
+// testDue tests the newest backup of every app once a week. It returns what
+// failed, by app.
+func testDue(repo *restic.Repo, apps []*proto.App) map[string]error {
+	failed := map[string]error{}
 	st := readBackupState()
 	for _, a := range apps {
 		if a = appByID(backupID(a)); a == nil {
@@ -235,8 +237,10 @@ func testDue(repo *restic.Repo, apps []*proto.App) {
 		progress("Testing the backup of %s", a.Name)
 		if _, err := testAndRecord(repo, a, ""); err != nil {
 			progress("  failed: %v", err)
+			failed[a.Name] = err
 		}
 	}
+	return failed
 }
 
 // ---- restore ---------------------------------------------------------------

@@ -98,7 +98,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(startC, statusCmd(), listCmd(), logsCmd(), openCmd(), restartCmd(), stopCmd(), forgetCmd(),
 		envCmd(), initCmd(), uninstallCmd(),
-		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(),
+		deployCmd(), rollbackCmd(), renameCmd(), aliasCmd(), dbCmd(), volumeCmd(), jobCmd(), backupCmd(), destroyCmd(), ejectCmd(), serverCmd(), checksCmd(),
 		agentsCmd(), docsCmd(), versionC, proxyCmd(), tunnelCmd())
 	root.CompletionOptions.HiddenDefaultCmd = true
 	return root
@@ -172,6 +172,7 @@ func helpText() string {
 		cmdDoc{"backup", "nightly backups: now, ls, restore, test"},
 		cmdDoc{"destroy", "remove the app; its data is kept unless --data"},
 		cmdDoc{"eject", "write the generated Dockerfile into the project"},
+		cmdDoc{"checks", "what a monitoring system should watch on the server"},
 		cmdDoc{"server", "your server; `server add user@host` sets one up"},
 	)
 

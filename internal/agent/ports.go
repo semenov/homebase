@@ -94,11 +94,17 @@ func healthy(rel *proto.Release, health string) bool {
 	}
 	// not through a published port: docker's proxy accepts connections there
 	// even if nothing listens in the container
-	ip, err := output("docker", "inspect", "--format", `{{with index .NetworkSettings.Networks "`+shipNetwork+`"}}{{.IPAddress}}{{end}}`, rel.Container)
-	if ip = strings.TrimSpace(ip); err != nil || ip == "" {
-		return false
+	ip := containerIP(rel.Container)
+	return ip != "" && probePort(kind, net.JoinHostPort(ip, strconv.Itoa(port)))
+}
+
+// containerIP is a container's address in the ship network, "" if it isn't running.
+func containerIP(container string) string {
+	ip, err := output("docker", "inspect", "--format", `{{with index .NetworkSettings.Networks "`+shipNetwork+`"}}{{.IPAddress}}{{end}}`, container)
+	if ip = strings.TrimSpace(ip); err != nil || net.ParseIP(ip) == nil { // docker 28 and newer print "invalid IP" for none
+		return ""
 	}
-	return probePort(kind, net.JoinHostPort(ip, strconv.Itoa(port)))
+	return ip
 }
 
 func probePort(kind, addr string) bool {

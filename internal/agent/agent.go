@@ -49,6 +49,8 @@ func Main(args []string) int {
 		data, err = cmdStatus(rest)
 	case "list":
 		data, err = cmdList(rest)
+	case "checks":
+		data, err = cmdChecks(rest)
 	case "logs":
 		// logs streams raw container output, no JSON envelope on success
 		if err = cmdLogs(rest); err == nil {

@@ -389,7 +389,9 @@ func jobExec(app string, j proto.Job) (any, error) {
 		if err := saveRun(app, j.Name, run); err != nil {
 			return nil, err
 		}
-		if state != proto.RunOK {
+		// what fails here fails the systemd unit, which monitoring reports; a run
+		// that was stopped on purpose, or with the server, is no failure
+		if state != proto.RunOK && state != proto.RunStopped {
 			return nil, proto.Errf(proto.CodeContainer, "", "job %s of %s: %s", j.Name, app, cmp.Or(msg, state))
 		}
 		return run, nil

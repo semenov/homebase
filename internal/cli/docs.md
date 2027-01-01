@@ -214,6 +214,35 @@ in the project folder starts the app.
 `test` unpacks a backup into a temporary volume, runs SQLite's integrity check, loads the Postgres
 dump into a temporary database, and removes both. The server does this weekly for every app.
 
+## Monitoring
+
+homebase sends no alerts. It tells a monitoring system what to watch on the server:
+
+    homebase checks [--json]        from here
+    shipd checks                    the same on the server, as root: {"ok": true, "data": {...}}
+
+The list is made from the apps' records, so a new, renamed or removed app needs no change anywhere
+else. It only reads and takes no locks: asking once a minute is fine. If a record can't be read, the
+command fails rather than leave the app out: keep the last list then, and report the error.
+
+`checks`, one for each address of each deployed app:
+
+- app, container (of the current release; every deploy changes it)
+- type, target: `http` and a URL (the health path on the domain), or `tcp` / `tls` and host:port
+- from: `anywhere`, or `server` when the address works only on the server itself: private apps, health
+  ports that aren't in `ports`, and apps with `paths` that don't include the health path
+- alias: true when the address is on one of the app's aliases
+- ok_below: for http, every status below it (500) is fine, as in a deploy; don't follow redirects
+- any_certificate: true for `tls`: the app brings its own, so don't verify it
+
+`timers`, the systemd timers that must be active: kind (job, backup, database_backup), app, job, timer,
+service. The service ends up `failed` when a run fails, until the next good one: a job that exits with
+an error, runs out of time or memory; a backup that fails for any app, or can't be unpacked in the
+weekly test. A job stopped with `homebase job stop` is no failure.
+
+An app with `ports` or `stop_first` is away for a moment during a deploy, so let a check fail for
+more than a minute before it is an alert. An app that was removed with `destroy` is not in the list.
+
 ## Private apps
 
     [deploy]
@@ -402,6 +431,7 @@ On your server:
     homebase volume ls|push|pull    files in the app's volumes (see above)
     homebase job [run|logs|stop N]  scheduled jobs (see above)
     homebase backup [ls|restore|test|key|off]   backups (see above)
+    homebase checks                 what a monitoring system should watch (see above)
     homebase destroy --yes          remove the app; KEEPS volumes, database, env
     homebase destroy --data --yes   also delete them (a final database backup is kept)
     homebase eject [--force]        write the generated Dockerfile + .dockerignore

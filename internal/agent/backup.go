@@ -375,7 +375,11 @@ func backupRun(repo *restic.Repo, app, kind string) (any, error) {
 	}
 	if kind == kindNightly {
 		updateBackupState(func(st *backupState) { st.RanAt = time.Now().UTC() })
-		testDue(repo, apps)
+		// a backup that can't be unpacked is none: the unit fails, too
+		for name, err := range testDue(repo, apps) {
+			fmt.Fprintf(&logs, "testing the backup of %s: %v\n", name, err)
+			failed = append(failed, "test of "+name)
+		}
 	}
 	if len(failed) > 0 {
 		return nil, &proto.Error{Code: proto.CodeBackup, Message: "backups failed: " + strings.Join(failed, ", "), Logs: strings.TrimSpace(logs.String())}

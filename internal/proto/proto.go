@@ -306,6 +306,42 @@ type AppStatus struct {
 	Restarts   int           `json:"restarts"`
 }
 
+// Where a check can be made from.
+const (
+	FromAnywhere = "anywhere"
+	FromServer   = "server" // the target is an address on the server itself
+)
+
+// Checks is what a monitoring system should watch on a server (`shipd checks`).
+// Other programs read it: fields may be added, but not renamed or removed.
+type Checks struct {
+	Checks []Check `json:"checks"`
+	Timers []Timer `json:"timers"`
+}
+
+// Check is an address at which an app must answer.
+type Check struct {
+	App       string `json:"app"`
+	Container string `json:"container"`       // of the current release; every deploy changes it
+	Type      string `json:"type"`            // http | tcp | tls
+	Target    string `json:"target"`          // URL, or host:port
+	From      string `json:"from"`            // anywhere | server
+	Alias     bool   `json:"alias,omitempty"` // the target is on one of the app's aliases, not its main domain
+	// OKBelow: any HTTP status below it is fine, without following redirects.
+	OKBelow int `json:"ok_below,omitempty"`
+	// AnyCertificate: the app brings its own, which may be self-signed.
+	AnyCertificate bool `json:"any_certificate,omitempty"`
+}
+
+// Timer is a systemd timer that must be active. Its service fails if a run does.
+type Timer struct {
+	Kind    string `json:"kind"` // job | backup | database_backup
+	App     string `json:"app,omitempty"`
+	Job     string `json:"job,omitempty"`
+	Timer   string `json:"timer"`
+	Service string `json:"service"`
+}
+
 type DeployResult struct {
 	App        string      `json:"app"`
 	Private    bool        `json:"private,omitempty"`
